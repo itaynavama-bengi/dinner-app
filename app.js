@@ -1,0 +1,1058 @@
+/* =========================================================
+   אפליקציית ניהול ארוחה – הקוד הראשי
+   ---------------------------------------------------------
+   איך זה עובד, בקצרה:
+   1. כל המידע על האירוע (מנות, קניות, אורחים...) נמצא בקובץ אחד: data.json
+   2. הקובץ הזה שמור במאגר פרטי ב-GitHub (מעין תיקייה בענן).
+   3. האפליקציה קוראת אותו כשהיא נפתחת, ושומרת אותו מחדש אחרי כל שינוי.
+   4. עותק נשמר גם בטלפון עצמו, כך שאפשר לעבוד גם בלי אינטרנט.
+   5. Claude קורא את אותו קובץ מ-GitHub, ולכן תמיד מעודכן.
+   ========================================================= */
+
+'use strict';
+
+// ---------- מצב האפליקציה (המשתנים המרכזיים) ----------
+let S = null;               // כל הנתונים של האירוע (התוכן של data.json)
+let sha = null;             // "טביעת אצבע" של הגרסה האחרונה ב-GitHub – כדי לא לדרוס שינויים של אחרים
+let pending = [];           // שינויים שעוד לא נשמרו ב-GitHub
+let changeNotes = [];       // תיאור קצר של השינויים, לשמירה בהיסטוריה
+let syncing = false;
+let syncTimer = null;
+let tab = 'home';           // המסך הנוכחי
+let sub = {};               // מצב פנימי של כל מסך (למשל: סינון "רק חסר")
+let syncState = 'local';    // local / ok / pending / error
+
+const KEYS = { cfg: 'dinner.cfg', cache: 'dinner.cache', timers: 'dinner.timers', theme: 'dinner.theme', ui: 'dinner.ui' };
+
+// קריאה וכתיבה לזיכרון של הדפדפן, בלי לקרוס אם הוא חסום
+function lsGet(key, fallback) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; }
+}
+function lsSet(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* אין מה לעשות */ }
+}
+
+let cfg = lsGet(KEYS.cfg, { owner: '', repo: '', path: 'data.json', branch: 'main', token: '' });
+const hasRemote = () => !!(cfg.owner && cfg.repo && cfg.token);
+
+// =========================================================
+// חלק 1: שמירה וטעינה מ-GitHub
+// =========================================================
+
+// GitHub שומר קבצים בקידוד base64. שתי הפונקציות האלה ממירות טקסט עברי הלוך וחזור.
+function toBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function fromBase64(b64) {
+  const bin = atob(b64.replace(/\n/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function apiUrl() {
+  return `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${cfg.path || 'data.json'}`;
+}
+function apiHeaders() {
+  return { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json' };
+}
+
+// מוריד את הגרסה העדכנית מ-GitHub
+async function remoteLoad() {
+  const res = await fetch(apiUrl() + '?ref=' + encodeURIComponent(cfg.branch || 'main') + '&t=' + Date.now(), { headers: apiHeaders(), cache: 'no-store' });
+  if (!res.ok) throw new Error('GitHub החזיר שגיאה ' + res.status);
+  const j = await res.json();
+  const data = JSON.parse(fromBase64(j.content));
+  upgrade(data);
+  return { data, sha: j.sha };
+}
+
+// שומר את הגרסה הנוכחית ב-GitHub
+async function remoteSave(message) {
+  const body = {
+    message: message,
+    content: toBase64(JSON.stringify(S, null, 1)),
+    branch: cfg.branch || 'main',
+  };
+  if (sha) body.sha = sha;
+  const res = await fetch(apiUrl(), { method: 'PUT', headers: { ...apiHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (res.status === 409 || res.status === 422) { const e = new Error('conflict'); e.conflict = true; throw e; }
+  if (!res.ok) throw new Error('GitHub החזיר שגיאה ' + res.status);
+  const j = await res.json();
+  sha = j.content.sha;
+}
+
+// שומר עותק בטלפון עצמו
+function saveCache() {
+  lsSet(KEYS.cache, { state: S, sha: sha, dirty: pending.length > 0 });
+}
+
+/* כל שינוי באפליקציה עובר דרך הפונקציה הזו.
+   fn = פעולה שמשנה את הנתונים. note = תיאור קצר לשמירה בהיסטוריה.
+   השינוי נשמר מיד בטלפון, ואחרי שנייה וחצי נשלח ל-GitHub. */
+function change(fn, note) {
+  fn(S);
+  pending.push(fn);
+  if (note) changeNotes.push(note);
+  saveCache();
+  render();
+  scheduleSync();
+}
+
+function scheduleSync() {
+  if (!hasRemote()) { setSync('local'); return; }
+  setSync('pending');
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(sync, 1500);
+}
+
+async function sync() {
+  if (!hasRemote() || syncing || pending.length === 0) return;
+  syncing = true;
+  const sending = pending.slice();
+  const notes = changeNotes.splice(0);
+  const msg = 'עדכון מהאפליקציה: ' + (notes.slice(-3).join('; ') || 'שינויים');
+  try {
+    try {
+      await remoteSave(msg);
+    } catch (e) {
+      if (!e.conflict) throw e;
+      // מישהו אחר (או Claude) שמר בינתיים גרסה חדשה.
+      // טוענים אותה, ומפעילים עליה מחדש את השינויים שלנו – כך אף אחד לא נדרס.
+      const r = await remoteLoad();
+      S = r.data; sha = r.sha;
+      pending.forEach(f => f(S));
+      await remoteSave(msg);
+      render();
+    }
+    pending = pending.slice(sending.length);
+    saveCache();
+    setSync(pending.length ? 'pending' : 'ok');
+  } catch (e) {
+    changeNotes.unshift(...notes);
+    setSync('error');
+    toast('לא הצלחתי לשמור ב-GitHub. השינוי שמור בטלפון וינסה שוב.');
+    syncTimer = setTimeout(sync, 20000);
+  } finally {
+    syncing = false;
+    if (pending.length) scheduleSync();
+  }
+}
+
+// בדיקה כל דקה: האם מישהו אחר עדכן? (בת הזוג, Claude, מחשב אחר)
+async function poll() {
+  if (!hasRemote() || syncing || pending.length || document.hidden) return;
+  const a = document.activeElement;
+  if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return; // לא מפריעים באמצע הקלדה
+  try {
+    const r = await remoteLoad();
+    if (r.sha !== sha) { S = r.data; sha = r.sha; saveCache(); render(); toast('התקבל עדכון חדש'); }
+    setSync('ok');
+  } catch (e) { setSync('error'); }
+}
+
+function setSync(state) {
+  syncState = state;
+  const b = document.getElementById('syncBtn');
+  b.className = 'sync ' + (state === 'ok' ? '' : state);
+  b.title = { ok: 'מסונכרן עם GitHub', pending: 'שומר…', error: 'שגיאת סנכרון – לחץ לנסות שוב', local: 'שמור רק במכשיר הזה' }[state];
+}
+
+// =========================================================
+// חלק 2: כלי עזר קטנים
+// =========================================================
+
+// מונע מטקסט שהוקלד להפוך לקוד בדף (אבטחה בסיסית)
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+
+function toast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text; t.classList.remove('hidden');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2600);
+}
+
+function openSheet(html) {
+  document.getElementById('sheetBody').innerHTML = html;
+  document.getElementById('sheet').classList.remove('hidden');
+}
+function closeSheet() {
+  // אם סוגרים כרטיס אורח בלי ללחוץ "שמור" – שומרים בכל זאת, כדי שלא ילך לאיבוד
+  const s = sub.sheet;
+  if (s && s.type === 'guest' && !document.getElementById('sheet').classList.contains('hidden')) {
+    const nameEl = document.getElementById('g-name');
+    if (nameEl && nameEl.value.trim()) { sub.sheet = null; actions.saveGuest({ dataset: { id: s.id || '' } }, true); }
+  }
+  document.getElementById('sheet').classList.add('hidden'); sub.sheet = null;
+}
+
+// ----- תאריכים -----
+function todayMid() { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }
+function eventDate() { return S.event.date ? new Date(S.event.date + 'T00:00:00') : null; }
+function daysToEvent() { const d = eventDate(); return d ? Math.round((d - todayMid()) / 86400000) : null; }
+function addDays(date, n) { const d = new Date(date); d.setDate(d.getDate() + n); return d; }
+function fmtDate(d) { return d.toLocaleDateString('he-IL', { weekday: 'short', day: 'numeric', month: 'numeric' }); }
+function fmtLongDate(d) { return d.toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); }
+function daysLabel(n) {
+  const map = { 30: 'חודש לפני', 21: '3 שבועות לפני', 14: 'שבועיים לפני', 7: 'שבוע לפני', 2: 'יומיים לפני', 1: 'יום לפני', 0: 'ביום האירוח', '-1': 'יום אחרי' };
+  if (map[n] !== undefined) return map[n];
+  return n > 0 ? n + ' ימים לפני' : (-n) + ' ימים אחרי';
+}
+// לו"ז היום: כל שעה שמורה כ"דקות ביחס לשעת ההגעה", כך שאם מזיזים את ההגעה – הכול זז איתה
+function arrivalMin() { const [h, m] = (S.event.arrival || '19:30').split(':').map(Number); return h * 60 + m; }
+function slotTime(t) { const m = arrivalMin() + t; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
+
+// ----- מיזוג נתוני האירוע לתוך תבנית הודעה -----
+function fillTemplate(text, guest) {
+  const d = eventDate();
+  const vals = {
+    'תאריך': d ? fmtLongDate(d) : '[תאריך]',
+    'שעה': S.event.arrival || '[שעה]',
+    'כתובת': S.event.address || '[כתובת]',
+    'מחיר': S.event.price || '[מחיר]',
+    'אישור עד': S.event.rsvpBy ? fmtDate(new Date(S.event.rsvpBy + 'T00:00:00')) : '[תאריך]',
+    'אמצעי תשלום': S.event.payMethod || 'ביט',
+    'קישור לסקר': S.event.surveyUrl || '[קישור]',
+    'שם': guest ? guest.name.split(' ')[0] : '',
+  };
+  return text.replace(/\{([^}]+)\}/g, (all, k) => (vals[k] !== undefined ? vals[k] : all)).replace(/היי ,/g, 'היי,').replace(/היי !/g, 'היי!');
+}
+// מספר טלפון ישראלי לפורמט של וואטסאפ (050... → 97250...)
+function waPhone(p) {
+  let n = String(p || '').replace(/\D/g, '');
+  if (n.startsWith('0')) n = '972' + n.slice(1);
+  return n;
+}
+function waLink(phone, text) {
+  return 'https://wa.me/' + (phone ? waPhone(phone) : '') + '?text=' + encodeURIComponent(text);
+}
+
+// ----- תרגום טקסט מהמסמך (Markdown) לתצוגה יפה -----
+function inline(s) {
+  return esc(s)
+    .replace(/\\([~\[\]\\])/g, '$1')
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\\$/, '<br>');
+}
+function md(text) {
+  const lines = String(text || '').split('\n');
+  let out = '', list = null, table = [];
+  const closeList = () => { if (list) { out += `</${list}>`; list = null; } };
+  const flushTable = () => {
+    if (!table.length) return;
+    let rows = table.filter(r => !/^\|\s*-+/.test(r)).map(r => r.replace(/^\||\|$/g, '').split('|').map(c => c.trim()));
+    // טבלאות שנכתבו "הפוך" (העמודה "מנה" בסוף) – מסדרים שהמנה תהיה ראשונה מימין
+    if (rows[0] && rows[0][rows[0].length - 1] === 'מנה') rows = rows.map(r => r.slice().reverse());
+    out += '<div class="tbl"><table>' + rows.map((r, i) => '<tr>' + r.map(c => i === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join('') + '</tr>').join('') + '</table></div>';
+    table = [];
+  };
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (line.startsWith('|')) { closeList(); table.push(line); continue; }
+    flushTable();
+    let m;
+    if (!line.trim()) { closeList(); continue; }
+    if (line === '---') { closeList(); out += '<hr>'; continue; }
+    if ((m = line.match(/^#{2,4}\s+(.*)/))) { closeList(); out += `<h3>${inline(m[1])}</h3>`; continue; }
+    if ((m = line.match(/^\s*-\s+(\[ \]\s*)?(.*)/))) { if (list !== 'ul') { closeList(); out += '<ul>'; list = 'ul'; } out += `<li>${inline(m[2])}</li>`; continue; }
+    if ((m = line.match(/^\s*\d+\.\s+(.*)/))) { if (list !== 'ol') { closeList(); out += '<ol>'; list = 'ol'; } out += `<li>${inline(m[1])}</li>`; continue; }
+    closeList();
+    out += `<p>${inline(line)}</p>`;
+  }
+  flushTable(); closeList();
+  return out;
+}
+
+// =========================================================
+// חלק 3: חישובים (מדדים, התראות)
+// =========================================================
+
+const SKILL = { unset: 'טרם סומן', trial: 'בניסוי', chef: 'ברמת שף' };
+const PREP = { todo: 'לא התחיל', doing: 'בתהליך', ready: 'מוכן', frozen: 'במקפיא', dayof: 'נעשה ביום' };
+const GUEST_STATUS = { invited: 'הוזמן', yes: 'מגיע', maybe: 'אולי', no: 'לא מגיע' };
+// רשימת השתייה לבחירה בכרטיס האורח (אפשר לבחור כמה)
+const DRINKS = ['יין לבן', 'יין אדום', 'ערק', 'בירה', 'שתייה קלה'];
+// אורחים ישנים שנשמרו עם שתייה כטקסט חופשי – הופכים לרשימה
+const drinksOf = g => (Array.isArray(g.drinks) ? g.drinks : DRINKS.filter(x => String(g.drinks || '').includes(x)));
+
+// מילים שמזהות אלרגיה בתשובות של אורח
+const ALLERGY_WORDS = {
+  'גלוטן': ['גלוטן', 'צליאק', 'קמח'],
+  'שומשום': ['שומשום', 'טחינה'],
+  'צנוברים': ['צנובר'],
+  'דגים': ['דג'],
+  'ביצים': ['ביצ'],
+  'אגוזים': ['אגוז', 'פקאן'],
+  'בוטנים': ['בוטנ'],
+  'קוקוס': ['קוקוס'],
+};
+
+function stats() {
+  const dishes = S.dishes;
+  const allItems = S.shopping.flatMap(c => c.items);
+  const going = S.guests.filter(g => g.status === 'yes');
+  return {
+    chef: dishes.filter(d => d.skill === 'chef').length, dishes: dishes.length,
+    prepDone: S.prepTasks.filter(t => t.done).length, prepAll: S.prepTasks.length,
+    have: allItems.filter(i => i.have).length, items: allItems.length,
+    going: going.length, paid: going.filter(g => g.paid).length,
+    answered: going.filter(g => g.answered).length,
+  };
+}
+
+// לכל אורח שמגיע: אילו מנות מכילות משהו שהוא אלרגי אליו
+function allergyAlerts() {
+  const alerts = [];
+  for (const g of S.guests.filter(g => g.status !== 'no')) {
+    const text = (g.allergies || '').toLowerCase();
+    const hit = new Set();
+    for (const [allergen, words] of Object.entries(ALLERGY_WORDS)) {
+      if (text && words.some(w => text.includes(w))) hit.add(allergen);
+    }
+    if (g.fish === 'לא') hit.add('דגים');
+    if (!hit.size) continue;
+    const dishes = S.dishes.filter(d => d.allergens.some(a => hit.has(a)));
+    if (dishes.length) alerts.push({ guest: g, allergens: [...hit], dishes });
+  }
+  return alerts;
+}
+
+function taskDue(t) { const d = eventDate(); return d ? addDays(d, -t.days) : null; }
+
+// =========================================================
+// חלק 4: המסכים
+// =========================================================
+
+function render() {
+  if (!S) return;
+  document.getElementById('eventName').textContent = S.event.name;
+  const d = eventDate();
+  document.getElementById('eventSub').textContent =
+    (d ? fmtLongDate(d) + ' · ' + S.event.arrival : 'תאריך עוד לא נקבע') + ' · ' + S.event.diners + ' סועדים';
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  const views = { home: viewHome, prep: viewPrep, dishes: viewDishes, shop: viewShop, guests: viewGuests, more: viewMore };
+  document.getElementById('view').innerHTML = views[tab]();
+  if (sub.sheet) renderSheet();
+  if (sub.dayof) renderDayOf();
+}
+
+// ---------- מסך הבית ----------
+function viewHome() {
+  const st = stats();
+  const n = daysToEvent();
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+  let html = '';
+
+  html += `<div class="countdown">`;
+  if (n === null) html += `<div class="big">התאריך עוד לא נקבע</div><div>כשתקבע תאריך, כל ההכנות יסתדרו לפיו אוטומטית.</div><div style="margin-top:10px"><button class="btn ghost small" data-act="goto" data-to="settings">לקביעת תאריך</button></div>`;
+  else if (n > 0) html += `<div class="big">עוד ${n} ימים</div><div>${fmtLongDate(eventDate())}, הגעה ב-${esc(S.event.arrival)}</div>`;
+  else if (n === 0) html += `<div class="big">היום זה קורה! 🎉</div><div>הגעה ב-${esc(S.event.arrival)}</div>`;
+  else html += `<div class="big">האירוע היה לפני ${-n} ימים</div><div>זה הזמן לאסוף משוב</div>`;
+  html += `</div>`;
+
+  html += `<button class="btn hero block" data-act="dayof" style="margin-bottom:14px">⏱️ מצב יום האירוח</button>`;
+
+  html += `<div class="stats">
+    <div class="stat"><b>${st.chef}/${st.dishes}</b><span>מנות ברמת שף</span><div class="bar"><i style="width:${pct(st.chef, st.dishes)}%"></i></div></div>
+    <div class="stat"><b>${st.prepDone}/${st.prepAll}</b><span>הכנות הושלמו</span><div class="bar"><i style="width:${pct(st.prepDone, st.prepAll)}%"></i></div></div>
+    <div class="stat"><b>${st.have}/${st.items}</b><span>מצרכים שיש</span><div class="bar"><i style="width:${pct(st.have, st.items)}%"></i></div></div>
+  </div>`;
+
+  html += `<div class="card row" data-act="tab" data-to="guests" style="cursor:pointer">
+    <div class="grow"><b>אורחים</b><div class="muted">${st.going} מגיעים מתוך ${S.event.diners} מקומות · ${st.paid} שילמו · ${st.answered} ענו על השאלון</div></div><span>‹</span></div>`;
+
+  // התראות אלרגיה
+  for (const a of allergyAlerts()) {
+    html += `<div class="card alert"><b>⚠️ ${esc(a.guest.name)}: ${esc(a.allergens.join(', '))}</b><div class="muted">מנות לבדוק: ${a.dishes.map(d => esc(d.name)).join(' · ')}</div></div>`;
+  }
+
+  // משימות קרובות
+  const open = S.prepTasks.filter(t => !t.done).sort((a, b) => b.days - a.days);
+  // משימות שמועדן עבר או שמגיע בשבוע הקרוב. אם אין כאלה – 3 המשימות הבאות בתור
+  let upcoming = n === null ? [] : open.filter(t => t.days >= n - 7);
+  let title = 'מה עכשיו (השבוע הקרוב)';
+  if (!upcoming.length) { upcoming = open.slice(0, 3); title = 'הבא בתור'; }
+  html += `<h3>${title}</h3><div class="card">`;
+  if (!upcoming.length) html += `<div class="empty">כל ההכנות הושלמו 👌</div>`;
+  for (const t of upcoming.slice(0, 8)) html += taskRow(t);
+  html += `</div>`;
+
+  // מה חסר
+  const notChef = S.dishes.filter(d => d.skill !== 'chef');
+  const missing = S.shopping.flatMap(c => c.items).filter(i => !i.have).length;
+  html += `<h3>מה חסר</h3><div class="card">`;
+  html += `<div class="check" data-act="tab" data-to="dishes"><div class="box">🍳</div><div class="label">${notChef.length} מנות עוד לא ברמת שף<div class="meta">${notChef.slice(0, 6).map(d => esc(d.name)).join(' · ')}${notChef.length > 6 ? '…' : ''}</div></div></div>`;
+  html += `<div class="check" data-act="shopMissing"><div class="box">🛒</div><div class="label">${missing} פריטים לקנות</div></div>`;
+  const noRecipe = S.dishes.filter(d => !d.recipe);
+  if (noRecipe.length) html += `<div class="check" data-act="tab" data-to="dishes"><div class="box">📝</div><div class="label">${noRecipe.length} מתכונים פתוחים</div></div>`;
+  html += `</div>`;
+  return html;
+}
+
+function taskRow(t) {
+  const due = taskDue(t);
+  const late = due && !t.done && due < todayMid();
+  const dish = t.dish ? S.dishes.find(d => d.id === t.dish) : null;
+  return `<div class="check ${t.done ? 'on' : ''}" data-act="toggleTask" data-id="${t.id}">
+    <div class="box">${t.done ? '✓' : ''}</div>
+    <div class="label">${esc(t.title)}
+      <div class="meta">${esc(daysLabel(t.days))}${due ? ' · ' + fmtDate(due) : ''}${dish ? ' · ' + esc(dish.name) : ''} ${late ? '<span class="tag bad">באיחור</span>' : ''}</div></div>
+    <button class="btn ghost small" data-act="editTask" data-id="${t.id}">✎</button>
+  </div>`;
+}
+
+// ---------- מסך הכנות (לו"ז אחורה + יום האירוח) ----------
+function viewPrep() {
+  const mode = sub.prep || 'ahead';
+  let html = `<h2>הכנות ולו"ז</h2>
+  <div class="seg"><button class="btn small ${mode === 'ahead' ? '' : 'ghost'}" data-act="sub" data-k="prep" data-v="ahead">הכנה מראש</button>
+  <button class="btn small ${mode === 'day' ? '' : 'ghost'}" data-act="sub" data-k="prep" data-v="day">יום האירוח</button></div>`;
+
+  if (mode === 'ahead') {
+    if (!S.event.date) html += `<div class="card muted">💡 התאריך עוד לא נקבע, ולכן מוצג רק "כמה ימים לפני". אחרי שתקבע תאריך יופיעו תאריכים אמיתיים.</div>`;
+    const groups = {};
+    S.prepTasks.forEach(t => (groups[t.days] = groups[t.days] || []).push(t));
+    Object.keys(groups).map(Number).sort((a, b) => b - a).forEach(days => {
+      const due = S.event.date ? addDays(eventDate(), -days) : null;
+      const list = groups[days];
+      html += `<h3>${esc(daysLabel(days))}${due ? ' · ' + fmtDate(due) : ''} <span class="muted">(${list.filter(t => t.done).length}/${list.length})</span></h3><div class="card">`;
+      list.forEach(t => (html += taskRow(t)));
+      html += `</div>`;
+    });
+    html += `<button class="btn ghost block" data-act="editTask" data-id="">+ משימה חדשה</button>`;
+  } else {
+    html += `<div class="card muted">השעות מחושבות לפי הגעה ב-${esc(S.event.arrival)}. שינוי שעת ההגעה בהגדרות מזיז את כל הלו"ז.</div>`;
+    html += `<button class="btn block" data-act="dayof" style="margin-bottom:12px">⏱️ פתח מצב יום האירוח (מסך מלא)</button>`;
+    html += `<div class="card">`;
+    S.timeline.slice().sort((a, b) => a.t - b.t).forEach(s => {
+      html += `<div class="check ${s.done ? 'on' : ''}" data-act="toggleSlot" data-id="${s.id}"><div class="box">${s.done ? '✓' : ''}</div>
+        <div class="label"><b>${slotTime(s.t)}</b> ${esc(s.text)}<div class="meta">${esc(s.who)}${s.res ? ' · ' + esc(s.res) : ''}${s.timer ? ' · ⏱ ' + s.timer + ' דק\'' : ''}</div></div>
+        <button class="btn ghost small" data-act="editSlot" data-id="${s.id}">✎</button></div>`;
+    });
+    html += `</div><button class="btn ghost block" data-act="editSlot" data-id="">+ שלב חדש בלו"ז</button>`;
+  }
+  return html;
+}
+
+// ---------- מסך מנות ----------
+function viewDishes() {
+  let html = `<h2>מנות</h2>`;
+  if (S.event.diners !== 12) html += `<div class="card muted">💡 הכמויות בכרטיסים מחושבות ל-12 סועדים. ל-${S.event.diners} סועדים יש להכפיל פי ${(S.event.diners / 12).toFixed(2)}.</div>`;
+  let course = null;
+  S.dishes.slice().sort((a, b) => a.order - b.order).forEach(d => {
+    if (d.course !== course) { if (course !== null) html += `</div>`; course = d.course; html += `<h3>${esc(course)}</h3><div class="card">`; }
+    const skillCls = d.skill === 'chef' ? 'ok' : d.skill === 'trial' ? 'warn' : '';
+    const prepCls = ['ready', 'frozen'].includes(d.prep) ? 'ok' : d.prep === 'doing' ? 'warn' : '';
+    html += `<div class="check" data-act="dish" data-id="${d.id}"><div class="label"><b>${esc(d.name)}</b>
+      <div class="meta">${esc(d.when)}</div>
+      <div class="chips" style="margin-top:4px"><span class="tag ${d.recipe ? 'ok' : 'bad'}">מתכון ${d.recipe ? 'סגור' : 'פתוח'}</span><span class="tag ${skillCls}">${SKILL[d.skill]}</span><span class="tag ${prepCls}">${PREP[d.prep]}</span>
+      ${d.allergens.map(a => `<span class="tag">${esc(a)}</span>`).join('')}</div></div><span>‹</span></div>`;
+  });
+  html += `</div>`;
+  return html;
+}
+
+function sheetDish(id) {
+  const d = S.dishes.find(x => x.id === id);
+  if (!d) return '';
+  const chips = (field, legend) => Object.entries(legend).map(([k, v]) =>
+    `<button class="chip ${String(d[field]) === k ? 'on' : ''}" data-act="dishSet" data-id="${d.id}" data-f="${field}" data-v="${k}">${v}</button>`).join('');
+  return `<h2>${esc(d.name)}</h2><div class="muted">${esc(d.course)} · ${esc(d.serving)} · ${esc(d.when)}</div>
+    <h3>מתכון</h3><div class="chips">${chips('recipe', { true: 'סגור', false: 'פתוח' })}</div>
+    <h3>רמה</h3><div class="chips">${chips('skill', SKILL)}</div>
+    <h3>הכנה</h3><div class="chips">${chips('prep', PREP)}</div>
+    ${d.insights.length ? `<h3>💡 תובנות מהניסויים</h3><div class="card md"><ul>${d.insights.map(i => `<li>${inline(i)}</li>`).join('')}</ul></div>` : ''}
+    <h3>הערות שלי</h3>
+    <textarea data-field="dishNote" data-id="${d.id}" placeholder="מה למדתי בניסוי האחרון…">${esc(d.note)}</textarea>
+    <div class="row" style="margin-top:8px"><button class="btn ghost small" data-act="addInsight" data-id="${d.id}">העבר הערה לתובנות קבועות</button></div>
+    <h3>כרטיס מתכון (ל-12 סועדים)</h3>
+    <div class="card md">${d.card ? md(d.card) : '<div class="empty">אין כרטיס</div>'}</div>
+    <a class="btn ghost block" style="display:block;text-align:center;text-decoration:none;line-height:28px" href="${esc(S.event.recipesSite)}" target="_blank" rel="noopener">לאתר המתכונים שלי ↗</a>`;
+}
+
+// ---------- מסך קניות ----------
+function viewShop() {
+  const onlyMissing = sub.shop !== 'all';
+  const all = S.shopping.flatMap(c => c.items);
+  let html = `<div class="section-title"><h2>קניות</h2><span class="muted">${all.filter(i => i.have).length}/${all.length} יש</span></div>
+  <div class="seg"><button class="btn small ${onlyMissing ? '' : 'ghost'}" data-act="sub" data-k="shop" data-v="missing">רק מה שחסר</button>
+  <button class="btn small ${onlyMissing ? 'ghost' : ''}" data-act="sub" data-k="shop" data-v="all">הכול</button></div>`;
+  S.shopping.slice().sort((a, b) => a.order - b.order).forEach(c => {
+    const items = onlyMissing ? c.items.filter(i => !i.have) : c.items;
+    html += `<h3>${esc(c.title)} <span class="muted">(${c.items.filter(i => i.have).length}/${c.items.length})</span></h3><div class="card">`;
+    if (!items.length) html += `<div class="muted" style="padding:6px">הכול יש ✓</div>`;
+    items.forEach(i => {
+      html += `<div class="check ${i.have ? 'on' : ''}" data-act="toggleItem" data-cat="${c.id}" data-id="${i.id}"><div class="box">${i.have ? '✓' : ''}</div><div class="label">${esc(i.name)}</div>
+      <button class="btn ghost small" data-act="editItem" data-cat="${c.id}" data-id="${i.id}">✎</button></div>`;
+    });
+    html += `<div class="row" style="margin-top:8px"><input type="text" id="new-${c.id}" placeholder="פריט חדש…"><button class="btn small" data-act="addItem" data-cat="${c.id}">הוסף</button></div></div>`;
+  });
+  html += `<button class="btn ghost block" data-act="copyShop">📋 העתק רשימת חוסרים (לשליחה בוואטסאפ)</button>`;
+  return html;
+}
+
+// ---------- מסך אורחים ----------
+function viewGuests() {
+  const st = stats();
+  const invited = S.guests.length;
+  let html = `<div class="section-title"><h2>אורחים</h2><button class="btn small" data-act="guest" data-id="">+ אורח</button></div>
+  <div class="stats">
+    <div class="stat"><b>${st.going}/${S.event.diners}</b><span>מגיעים</span></div>
+    <div class="stat"><b>${st.paid}/${st.going}</b><span>שילמו</span></div>
+    <div class="stat"><b>${st.answered}/${st.going}</b><span>ענו לשאלון</span></div>
+  </div>`;
+  if (!invited) html += `<div class="card empty">עוד אין אורחים ברשימה.<br>לחץ "+ אורח" כדי להוסיף את הראשון.</div>`;
+  const order = { yes: 0, maybe: 1, invited: 2, no: 3 };
+  S.guests.slice().sort((a, b) => order[a.status] - order[b.status]).forEach(g => {
+    const cls = { yes: 'ok', maybe: 'warn', invited: '', no: 'bad' }[g.status];
+    html += `<div class="card check" data-act="guest" data-id="${g.id}"><div class="label"><b>${esc(g.name)}</b>
+      <div class="chips" style="margin-top:4px"><span class="tag ${cls}">${GUEST_STATUS[g.status]}</span>
+      ${g.status === 'yes' ? `<span class="tag ${g.paid ? 'ok' : 'bad'}">${g.paid ? 'שילם' : 'לא שילם'}</span><span class="tag ${g.answered ? 'ok' : ''}">${g.answered ? 'ענה לשאלון' : 'בלי שאלון'}</span>` : ''}
+      ${g.allergies ? `<span class="tag bad">${esc(g.allergies)}</span>` : ''}
+      ${drinksOf(g).map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div></div><span>‹</span></div>`;
+  });
+  // סיכום שתייה של מי שמגיע – עוזר להחליט כמה לקנות
+  const goingList = S.guests.filter(g => g.status === 'yes');
+  if (goingList.length) {
+    html += `<h3>מה שותים</h3><div class="card"><div class="chips">${DRINKS.map(x => {
+      const n = goingList.filter(g => drinksOf(g).includes(x)).length;
+      return `<span class="tag ${n ? 'ok' : ''}" style="font-size:14px;padding:4px 12px">${x}: ${n}</span>`;
+    }).join('')}</div></div>`;
+  }
+  html += `<h3>הודעה לכולם</h3><div class="card"><div class="muted" style="margin-bottom:8px">פותח וואטסאפ עם ההודעה מוכנה – בוחרים קבוצה או איש קשר ושולחים.</div><div class="chips">
+    ${S.messages.map(m => `<a class="chip" href="${waLink('', fillTemplate(m.text))}" target="_blank" rel="noopener">${esc(m.title)}</a>`).join('')}</div></div>`;
+  return html;
+}
+
+function sheetGuest(id) {
+  const g = S.guests.find(x => x.id === id) || { id: '', name: '', phone: '', status: 'invited', paid: false, amount: '', answered: false, allergies: '', dislikes: '', fish: '', spicy: '', drinks: '', notes: '' };
+  const opt = (field, list) => list.map(v => `<option ${g[field] === v ? 'selected' : ''}>${v}</option>`).join('');
+  return `<h2>${g.id ? esc(g.name) : 'אורח חדש'}</h2>
+  <label class="field"><span>שם</span><input type="text" id="g-name" value="${esc(g.name)}"></label>
+  <label class="field"><span>טלפון</span><input type="tel" id="g-phone" value="${esc(g.phone)}" placeholder="050-0000000"></label>
+  <label class="field"><span>סטטוס</span><select id="g-status">${Object.entries(GUEST_STATUS).map(([k, v]) => `<option value="${k}" ${g.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+  <div class="row"><label class="field grow"><span>שילם?</span><select id="g-paid"><option value="0">לא</option><option value="1" ${g.paid ? 'selected' : ''}>כן</option></select></label>
+  <label class="field grow"><span>סכום ששולם (₪)</span><input type="number" id="g-amount" value="${esc(g.amount)}" placeholder="${S.event.price}"></label></div>
+  <h3>שאלון</h3>
+  <label class="field"><span>ענה על השאלון?</span><select id="g-answered"><option value="0">לא</option><option value="1" ${g.answered ? 'selected' : ''}>כן</option></select></label>
+  <label class="field"><span>1. אלרגיות</span><input type="text" id="g-allergies" value="${esc(g.allergies)}" placeholder="למשל: שומשום, בוטנים"></label>
+  <label class="field"><span>2. לא אוכל / לא אוהב</span><input type="text" id="g-dislikes" value="${esc(g.dislikes)}"></label>
+  <div class="row"><label class="field grow"><span>3. אוכל דג?</span><select id="g-fish"><option></option>${opt('fish', ['כן', 'לא'])}</select></label>
+  <label class="field grow"><span>4. חריף</span><select id="g-spicy"><option></option>${opt('spicy', ['אוהב', 'במידה', 'בכלל לא'])}</select></label></div>
+  <label class="field"><span>5. שתייה (אפשר לבחור כמה)</span></label>
+  <div class="chips" id="g-drinks" style="margin:-6px 0 14px">${DRINKS.map(x => `<button type="button" class="chip ${drinksOf(g).includes(x) ? 'on' : ''}" data-act="toggleChip" data-v="${x}">${x}</button>`).join('')}</div>
+  <label class="field"><span>6. הערות</span><textarea id="g-notes">${esc(g.notes)}</textarea></label>
+  <button class="btn block" data-act="saveGuest" data-id="${g.id}">שמור</button>
+  ${g.id ? `<h3>שליחת הודעה ל${esc(g.name.split(' ')[0])}</h3><div class="chips">
+    ${S.messages.map(m => `<a class="chip" href="${waLink(g.phone, fillTemplate(m.text, g))}" target="_blank" rel="noopener">💬 ${esc(m.title)}</a>`).join('')}</div>
+    <div style="margin-top:20px"><button class="btn danger small" data-act="delGuest" data-id="${g.id}">מחק אורח</button></div>` : ''}`;
+}
+
+// ---------- מסך "עוד" ----------
+function viewMore() {
+  const page = sub.more || 'menu';
+  const back = `<button class="btn ghost small" data-act="sub" data-k="more" data-v="menu" style="margin-bottom:8px">→ חזרה</button>`;
+  if (page === 'menu') {
+    const items = [['costs', '💰', 'עלויות ותקציב'], ['messages', '💬', 'תבניות הודעות'], ['docs', '📄', 'מסמכי הארוחה'], ['feedback', '⭐', 'משוב וסיכום'], ['settings', '⚙️', 'הגדרות וסנכרון']];
+    return `<h2>עוד</h2><div class="card">${items.map(([k, i, t]) => `<div class="check" data-act="sub" data-k="more" data-v="${k}"><div class="box">${i}</div><div class="label">${t}</div><span>‹</span></div>`).join('')}</div>`;
+  }
+  if (page === 'costs') return back + viewCosts();
+  if (page === 'messages') return back + viewMessages();
+  if (page === 'docs') return back + `<h2>מסמכי הארוחה</h2><div class="card">${S.docs.map(d => `<div class="check" data-act="doc" data-id="${d.id}"><div class="label">${esc(d.title)}</div><span>‹</span></div>`).join('')}</div>`;
+  if (page === 'feedback') return back + viewFeedback();
+  if (page === 'settings') return back + viewSettings();
+  return '';
+}
+
+function viewCosts() {
+  const sum = f => S.budget.reduce((s, l) => s + (Number(l[f]) || 0), 0);
+  const low = sum('low'), high = sum('high');
+  const actual = S.budget.reduce((s, l) => s + (l.actual === null || l.actual === '' ? 0 : Number(l.actual)), 0);
+  const filled = S.budget.filter(l => l.actual !== null && l.actual !== '').length;
+  const going = S.guests.filter(g => g.status === 'yes');
+  const payers = Number(S.event.payers) || 0;
+  const expectedIncome = payers * (Number(S.event.price) || 0);
+  const received = going.filter(g => g.paid).reduce((s, g) => s + (Number(g.amount) || Number(S.event.price) || 0), 0);
+  const costNow = filled ? actual : high;
+  const f = n => Math.round(n).toLocaleString('he-IL');
+  let html = `<h2>עלויות ותקציב</h2>
+  <div class="stats">
+    <div class="stat"><b class="money">${f(low)}–${f(high)}</b><span>הערכה (₪)</span></div>
+    <div class="stat"><b class="money">${f(actual)}</b><span>בפועל (${filled}/${S.budget.length})</span></div>
+    <div class="stat"><b class="money">${f(expectedIncome - costNow)}</b><span>רווח צפוי</span></div>
+  </div>
+  <div class="card">
+    <div class="row"><label class="field grow"><span>מחיר לסועד (₪)</span><input type="number" data-field="event" data-k="price" value="${esc(S.event.price)}"></label>
+    <label class="field grow"><span>מספר משלמים</span><input type="number" data-field="event" data-k="payers" value="${esc(S.event.payers)}"></label></div>
+    <div class="muted">הכנסה צפויה: <b class="money">${f(expectedIncome)} ₪</b> · התקבל בפועל: <b class="money">${f(received)} ₪</b><br>
+    עלות לסועד משלם (= המחיר המינימלי בלי הפסד): <b class="money">${payers ? f(costNow / payers) : '—'} ₪</b></div>
+  </div>
+  <h3>סעיפים</h3><div class="card"><table class="table-simple"><tr><th>סעיף</th><th>הערכה</th><th>בפועל</th></tr>`;
+  S.budget.forEach(l => {
+    html += `<tr><td>${esc(l.title)}</td><td class="money">${l.low === l.high ? f(l.low) : f(l.low) + '–' + f(l.high)}</td>
+      <td><input type="number" data-field="actual" data-id="${l.id}" value="${l.actual === null ? '' : esc(l.actual)}" placeholder="—"></td></tr>`;
+  });
+  html += `</table><div class="row" style="margin-top:10px"><input type="text" id="new-budget" placeholder="סעיף חדש…"><button class="btn small" data-act="addBudget">הוסף</button></div></div>`;
+  return html;
+}
+
+function viewMessages() {
+  let html = `<h2>תבניות הודעות</h2><div class="card muted">מילים בסוגריים מסולסלים, כמו {תאריך} או {שם}, מתמלאות לבד מתוך פרטי האירוע והאורח.</div>`;
+  S.messages.forEach(m => {
+    html += `<h3>${esc(m.title)}</h3><div class="card"><textarea data-field="msg" data-id="${m.id}" style="min-height:160px">${esc(m.text)}</textarea>
+    <div class="row wrap" style="margin-top:8px"><button class="btn ghost small" data-act="copyMsg" data-id="${m.id}">📋 העתק</button>
+    <a class="btn wa small" style="text-decoration:none;line-height:22px" href="${waLink('', fillTemplate(m.text))}" target="_blank" rel="noopener">💬 פתח בוואטסאפ</a></div></div>`;
+  });
+  return html;
+}
+
+function viewFeedback() {
+  return `<h2>משוב וסיכום</h2>
+  <div class="card"><b>סקר אנונימי (Tally)</b><div class="muted" style="margin:4px 0 10px">25 שאלות. שולחים יום אחרי הארוחה.</div>
+  <div class="row wrap"><a class="btn small" style="text-decoration:none;line-height:22px" href="${esc(S.event.surveyUrl)}" target="_blank" rel="noopener">פתח את הסקר</a>
+  <a class="btn ghost small" style="text-decoration:none;line-height:22px" href="${esc(S.event.surveyEditUrl)}" target="_blank" rel="noopener">תוצאות ועריכה ב-Tally</a>
+  <a class="btn wa small" style="text-decoration:none;line-height:22px" href="${waLink('', fillTemplate((S.messages.find(m => m.id === 'm5') || {}).text || ''))}" target="_blank" rel="noopener">💬 שלח לאורחים</a></div></div>
+  <h3>מה למדתי לפעם הבאה</h3>
+  <textarea data-field="feedback" data-k="notes" style="min-height:180px" placeholder="מה עבד, מה לשנות, מה האורחים אמרו…">${esc(S.feedback.notes)}</textarea>`;
+}
+
+function viewSettings() {
+  const e = S.event;
+  const theme = lsGet(KEYS.theme, 'auto');
+  const fld = (k, label, type = 'text') => `<label class="field"><span>${label}</span><input type="${type}" data-field="event" data-k="${k}" value="${esc(e[k])}"></label>`;
+  return `<h2>הגדרות</h2>
+  <h3>פרטי האירוע</h3><div class="card">
+    ${fld('name', 'שם האירוע')}
+    <div class="row">${fld('date', 'תאריך', 'date')}${fld('arrival', 'שעת הגעה', 'time')}</div>
+    <div class="row">${fld('diners', 'סועדים', 'number')}${fld('helpers', 'עוזרים', 'number')}${fld('stations', 'תחנות', 'number')}</div>
+    ${fld('address', 'כתובת')}
+    <div class="row">${fld('rsvpBy', 'אישור הגעה עד', 'date')}${fld('payMethod', 'אמצעי תשלום')}</div>
+    ${fld('kosher', 'כשרות')}
+    ${fld('surveyUrl', 'קישור לסקר', 'url')}
+  </div>
+  <h3>תצוגה</h3><div class="card"><div class="chips">
+    ${[['auto', 'לפי הטלפון'], ['light', 'בהיר'], ['dark', 'כהה']].map(([k, v]) => `<button class="chip ${theme === k ? 'on' : ''}" data-act="theme" data-v="${k}">${v}</button>`).join('')}</div></div>
+  <h3>סנכרון עם GitHub</h3><div class="card">
+    <div class="muted" style="margin-bottom:10px">כאן מחברים את האפליקציה למאגר הפרטי שבו נשמר קובץ הנתונים. ממלאים פעם אחת בכל מכשיר.
+    הסיסמה המיוחדת (Token) נשמרת רק במכשיר הזה ולא נשלחת לשום מקום חוץ מ-GitHub.</div>
+    <label class="field"><span>שם המשתמש ב-GitHub</span><input type="text" id="c-owner" value="${esc(cfg.owner)}" placeholder="itaynavama-bengi" autocapitalize="off"></label>
+    <label class="field"><span>שם המאגר הפרטי</span><input type="text" id="c-repo" value="${esc(cfg.repo)}" placeholder="dinner-data" autocapitalize="off"></label>
+    <label class="field"><span>Token (מפתח גישה)</span><input type="password" id="c-token" value="${esc(cfg.token)}" placeholder="github_pat_…" autocomplete="off"></label>
+    <div class="row wrap"><button class="btn" data-act="connect">חבר ובדוק</button>${hasRemote() ? `<button class="btn ghost" data-act="disconnect">נתק</button>` : ''}</div>
+    <div class="muted" style="margin-top:8px">מצב: ${{ ok: '✅ מסונכרן', pending: '⏳ שומר…', error: '⚠️ שגיאה', local: '📱 שמור רק במכשיר הזה' }[syncState]}</div>
+  </div>
+  <h3>גיבוי</h3><div class="card row wrap">
+    <button class="btn ghost" data-act="export">⬇️ הורד גיבוי</button>
+    <label class="btn ghost" style="display:inline-flex;align-items:center">⬆️ טען מגיבוי<input type="file" accept=".json" id="importFile" hidden></label>
+  </div>`;
+}
+
+// ---------- חלונות קופצים ----------
+function renderSheet() {
+  const s = sub.sheet;
+  let html = '';
+  if (s.type === 'dish') html = sheetDish(s.id);
+  if (s.type === 'guest') html = sheetGuest(s.id);
+  if (s.type === 'doc') { const d = S.docs.find(x => x.id === s.id); html = `<h2>${esc(d.title)}</h2><div class="md">${md(d.body)}</div>`; }
+  if (s.type === 'task') html = sheetTask(s.id);
+  if (s.type === 'slot') html = sheetSlot(s.id);
+  if (s.type === 'item') html = sheetItem(s.cat, s.id);
+  // לא מציירים מחדש אם המשתמש באמצע הקלדה בחלון
+  const a = document.activeElement;
+  if (a && a.closest && a.closest('#sheet') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+  openSheet(html);
+}
+
+function sheetTask(id) {
+  const t = S.prepTasks.find(x => x.id === id) || { id: '', title: '', days: 1, dish: '' };
+  return `<h2>${t.id ? 'עריכת משימה' : 'משימה חדשה'}</h2>
+  <label class="field"><span>מה עושים</span><input type="text" id="t-title" value="${esc(t.title)}"></label>
+  <label class="field"><span>כמה ימים לפני האירוע (0 = ביום עצמו, 1- = יום אחרי)</span><input type="number" id="t-days" value="${t.days}"></label>
+  <label class="field"><span>קשור למנה</span><select id="t-dish"><option value="">—</option>${S.dishes.map(d => `<option value="${d.id}" ${t.dish === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+  <button class="btn block" data-act="saveTask" data-id="${t.id}">שמור</button>
+  ${t.id ? `<div style="margin-top:16px"><button class="btn danger small" data-act="delTask" data-id="${t.id}">מחק משימה</button></div>` : ''}`;
+}
+
+function sheetSlot(id) {
+  const s = S.timeline.find(x => x.id === id) || { id: '', t: 0, text: '', res: '', who: 'איתי', timer: 0 };
+  return `<h2>${s.id ? 'עריכת שלב' : 'שלב חדש'}</h2>
+  <label class="field"><span>שעה</span><input type="time" id="s-time" value="${slotTime(s.t)}"></label>
+  <label class="field"><span>מה עושים</span><textarea id="s-text">${esc(s.text)}</textarea></label>
+  <div class="row"><label class="field grow"><span>מי</span><select id="s-who">${['איתי', 'ילדים', 'כולם'].map(w => `<option ${s.who === w ? 'selected' : ''}>${w}</option>`).join('')}</select></label>
+  <label class="field grow"><span>טיימר (דקות)</span><input type="number" id="s-timer" value="${s.timer || ''}"></label></div>
+  <label class="field"><span>משאב תפוס (תנור / כיריים / נינג'ה)</span><input type="text" id="s-res" value="${esc(s.res)}"></label>
+  <button class="btn block" data-act="saveSlot" data-id="${s.id}">שמור</button>
+  ${s.id ? `<div style="margin-top:16px"><button class="btn danger small" data-act="delSlot" data-id="${s.id}">מחק שלב</button></div>` : ''}`;
+}
+
+function sheetItem(cat, id) {
+  const c = S.shopping.find(x => x.id === cat);
+  const i = c.items.find(x => x.id === id);
+  return `<h2>עריכת פריט</h2>
+  <label class="field"><span>שם וכמות</span><input type="text" id="i-name" value="${esc(i.name)}"></label>
+  <button class="btn block" data-act="saveItem" data-cat="${cat}" data-id="${id}">שמור</button>
+  <div style="margin-top:16px"><button class="btn danger small" data-act="delItem" data-cat="${cat}" data-id="${id}">מחק פריט</button></div>`;
+}
+
+// =========================================================
+// חלק 5: מצב יום האירוח (מסך מלא, שעון, טיימרים)
+// =========================================================
+
+let timers = lsGet(KEYS.timers, []);   // טיימרים פעילים: { id, label, end }
+let dayofTick = null;
+let wakeLock = null;
+
+function openDayOf() {
+  sub.dayof = true;
+  let el = document.getElementById('dayof');
+  if (!el) { el = document.createElement('div'); el.id = 'dayof'; el.className = 'dayof'; document.body.appendChild(el); }
+  renderDayOf();
+  clearInterval(dayofTick);
+  dayofTick = setInterval(tickDayOf, 1000);
+  // מונע מהמסך להיכבות בזמן הבישול (אם הדפדפן תומך)
+  try { navigator.wakeLock && navigator.wakeLock.request('screen').then(l => (wakeLock = l)).catch(() => {}); } catch (e) {}
+}
+function closeDayOf() {
+  sub.dayof = false;
+  const el = document.getElementById('dayof'); if (el) el.remove();
+  const tb = document.getElementById('timersBar'); if (tb) tb.remove();
+  clearInterval(dayofTick);
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+
+function nowMin() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
+
+function renderDayOf() {
+  const el = document.getElementById('dayof'); if (!el) return;
+  const isToday = daysToEvent() === 0;
+  const slots = S.timeline.slice().sort((a, b) => a.t - b.t);
+  const who = sub.who || 'הכול';
+  // "עכשיו" = השלב האחרון שהשעה שלו כבר הגיעה. אם זה לא יום האירוח – השלב הראשון שלא סומן
+  let nowId = null;
+  if (isToday) { const nm = nowMin() - arrivalMin(); slots.forEach(s => { if (s.t <= nm) nowId = s.id; }); }
+  if (!nowId) { const f = slots.find(s => !s.done); nowId = f && f.id; }
+  const nowIdx = slots.findIndex(s => s.id === nowId);
+
+  let html = `<div class="row" style="margin-bottom:12px"><div class="grow"><div class="clock" id="dClock"></div>
+    <div class="muted">${isToday ? 'יום האירוח · הגעה ' + esc(S.event.arrival) : 'תצוגה מקדימה (היום זה לא יום האירוח)'}</div></div>
+    <button class="btn ghost" data-act="closeDayof">✕ סגור</button></div>
+    <div class="seg">${['הכול', 'איתי', 'ילדים'].map(w => `<button class="btn small ${who === w ? '' : 'ghost'}" data-act="who" data-v="${w}">${w}</button>`).join('')}</div>`;
+
+  slots.forEach((s, idx) => {
+    if (who !== 'הכול' && s.who !== who && s.who !== 'כולם') return;
+    const cls = s.done ? 'done' : s.id === nowId ? 'now' : idx < nowIdx ? 'past' : '';
+    html += `<div class="card slot ${cls}"><div class="row">
+      <div class="time">${slotTime(s.t)}</div>
+      <div class="grow"><div class="text">${s.id === nowId ? '<span class="tag warn">עכשיו</span> ' : idx === nowIdx + 1 ? '<span class="tag">הבא</span> ' : ''}${esc(s.text)}</div>
+      <div class="chips" style="margin-top:6px"><span class="tag">${esc(s.who)}</span>${s.res ? `<span class="tag">${esc(s.res)}</span>` : ''}</div></div></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn ${s.done ? 'ghost' : ''} grow" data-act="toggleSlot" data-id="${s.id}">${s.done ? '↺ בטל סימון' : '✓ בוצע'}</button>
+        ${s.timer ? `<button class="btn ghost" data-act="startTimer" data-label="${esc(s.text.slice(0, 24))}" data-min="${s.timer}">⏱ ${s.timer} דק'</button>` : ''}
+      </div></div>`;
+  });
+  el.innerHTML = html;
+
+  let tb = document.getElementById('timersBar');
+  if (!tb) { tb = document.createElement('div'); tb.id = 'timersBar'; tb.className = 'timers'; document.body.appendChild(tb); }
+  tickDayOf();
+}
+
+function tickDayOf() {
+  const c = document.getElementById('dClock');
+  if (c) c.textContent = new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+  const tb = document.getElementById('timersBar'); if (!tb) return;
+  const now = Date.now();
+  let html = `<button class="btn small" data-act="startTimer" data-label="" data-min="">+ טיימר</button>`;
+  timers.forEach(t => {
+    const left = Math.round((t.end - now) / 1000);
+    if (left <= 0 && !t.rang) { t.rang = true; lsSet(KEYS.timers, timers); beep(); }
+    const mm = Math.floor(Math.abs(left) / 60), ss = String(Math.abs(left) % 60).padStart(2, '0');
+    html += `<div class="timer ${left <= 0 ? 'ring' : ''}" data-act="stopTimer" data-id="${t.id}"><b>${left <= 0 ? '⏰ ' : ''}${mm}:${ss}</b> <span>${esc(t.label)}</span> ✕</div>`;
+  });
+  tb.innerHTML = html;
+  if (timers.some(t => t.end - now <= 0 && t.end - now > -60000) && now % 5000 < 1000) beep();
+}
+
+// צפצוף קצר + רטט כשהטיימר נגמר
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.25, 0.5].forEach(t => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.3, ctx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.2);
+      o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.2);
+    });
+  } catch (e) {}
+  try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch (e) {}
+}
+
+// =========================================================
+// חלק 6: מה קורה כשלוחצים על דברים
+// =========================================================
+
+const val = id => (document.getElementById(id) || {}).value;
+
+const actions = {
+  tab: el => { tab = el.dataset.to; closeSheet(); render(); window.scrollTo(0, 0); },
+  goto: el => { tab = 'more'; sub.more = el.dataset.to; render(); },
+  sub: el => { sub[el.dataset.k] = el.dataset.v; render(); window.scrollTo(0, 0); },
+  shopMissing: () => { tab = 'shop'; sub.shop = 'missing'; render(); },
+  dayof: () => openDayOf(),
+  closeDayof: () => closeDayOf(),
+  who: el => { sub.who = el.dataset.v; renderDayOf(); },
+
+  // משימות
+  toggleTask: el => change(s => { const t = s.prepTasks.find(x => x.id === el.dataset.id); if (t) t.done = !t.done; }, 'משימה'),
+  editTask: el => { sub.sheet = { type: 'task', id: el.dataset.id }; renderSheet(); },
+  saveTask: el => {
+    const id = el.dataset.id || uid('p'); const title = val('t-title').trim(); if (!title) return toast('צריך לכתוב מה עושים');
+    const days = Number(val('t-days')) || 0, dish = val('t-dish') || null;
+    change(s => { let t = s.prepTasks.find(x => x.id === id); if (!t) { t = { id, done: false, kind: 'cook' }; s.prepTasks.push(t); } Object.assign(t, { title, days, dish }); }, 'משימה: ' + title);
+    closeSheet(); render();
+  },
+  delTask: el => { if (!confirm('למחוק את המשימה?')) return; change(s => { s.prepTasks = s.prepTasks.filter(x => x.id !== el.dataset.id); }, 'מחיקת משימה'); closeSheet(); render(); },
+
+  // לו"ז יום האירוח
+  toggleSlot: el => change(s => { const t = s.timeline.find(x => x.id === el.dataset.id); if (t) t.done = !t.done; }, 'לו"ז'),
+  editSlot: el => { sub.sheet = { type: 'slot', id: el.dataset.id }; renderSheet(); },
+  saveSlot: el => {
+    const id = el.dataset.id || uid('t'); const text = val('s-text').trim(); if (!text) return toast('צריך לכתוב מה עושים');
+    const [h, m] = (val('s-time') || '19:30').split(':').map(Number);
+    const t = h * 60 + m - arrivalMin();
+    const data = { t, text, who: val('s-who'), timer: Number(val('s-timer')) || 0, res: val('s-res') };
+    change(s => { let x = s.timeline.find(q => q.id === id); if (!x) { x = { id, done: false }; s.timeline.push(x); } Object.assign(x, data); }, 'לו"ז: ' + text.slice(0, 30));
+    closeSheet(); render();
+  },
+  delSlot: el => { if (!confirm('למחוק את השלב?')) return; change(s => { s.timeline = s.timeline.filter(x => x.id !== el.dataset.id); }, 'מחיקת שלב'); closeSheet(); render(); },
+  startTimer: el => {
+    let min = Number(el.dataset.min), label = el.dataset.label;
+    if (!min) { const a = prompt('כמה דקות?', '10'); min = Number(a); if (!min) return; label = prompt('על מה הטיימר?', '') || 'טיימר'; }
+    timers.push({ id: uid('tm'), label, end: Date.now() + min * 60000 });
+    lsSet(KEYS.timers, timers); tickDayOf(); toast('טיימר ' + min + ' דקות הופעל');
+  },
+  stopTimer: el => { timers = timers.filter(t => t.id !== el.dataset.id); lsSet(KEYS.timers, timers); tickDayOf(); },
+
+  // מנות
+  dish: el => { sub.sheet = { type: 'dish', id: el.dataset.id }; renderSheet(); },
+  dishSet: el => {
+    const { id, f, v } = el.dataset;
+    change(s => { const d = s.dishes.find(x => x.id === id); d[f] = f === 'recipe' ? v === 'true' : v; }, 'סטטוס מנה');
+  },
+  addInsight: el => {
+    const d = S.dishes.find(x => x.id === el.dataset.id); const note = (d.note || '').trim();
+    if (!note) return toast('קודם כתוב הערה');
+    change(s => { const x = s.dishes.find(q => q.id === d.id); x.insights.push(note); x.note = ''; }, 'תובנה ל' + d.name);
+  },
+
+  // קניות
+  toggleItem: el => change(s => { const i = s.shopping.find(c => c.id === el.dataset.cat).items.find(x => x.id === el.dataset.id); i.have = !i.have; }, 'קניות'),
+  addItem: el => {
+    const input = document.getElementById('new-' + el.dataset.cat); const name = input.value.trim(); if (!name) return;
+    change(s => s.shopping.find(c => c.id === el.dataset.cat).items.push({ id: uid('s'), name, have: false, price: null }), 'פריט: ' + name);
+  },
+  editItem: el => { sub.sheet = { type: 'item', cat: el.dataset.cat, id: el.dataset.id }; renderSheet(); },
+  saveItem: el => { const name = val('i-name').trim(); if (!name) return; change(s => { s.shopping.find(c => c.id === el.dataset.cat).items.find(x => x.id === el.dataset.id).name = name; }, 'פריט: ' + name); closeSheet(); render(); },
+  delItem: el => { if (!confirm('למחוק את הפריט?')) return; change(s => { const c = s.shopping.find(c => c.id === el.dataset.cat); c.items = c.items.filter(x => x.id !== el.dataset.id); }, 'מחיקת פריט'); closeSheet(); render(); },
+  copyShop: () => {
+    const text = S.shopping.map(c => { const m = c.items.filter(i => !i.have); return m.length ? `*${c.title}*\n` + m.map(i => '• ' + i.name).join('\n') : ''; }).filter(Boolean).join('\n\n');
+    copy('רשימת קניות – ' + S.event.name + '\n\n' + text);
+  },
+
+  // אורחים
+  guest: el => { sub.sheet = { type: 'guest', id: el.dataset.id }; renderSheet(); },
+  // closing = true כשהשמירה קורית אוטומטית בזמן סגירת החלון
+  saveGuest: (el, closing) => {
+    const id = el.dataset.id || uid('g'); const name = val('g-name').trim(); if (!name) return toast('צריך שם');
+    const g = {
+      name, phone: val('g-phone').trim(), status: val('g-status'), paid: val('g-paid') === '1', amount: val('g-amount'),
+      answered: val('g-answered') === '1', allergies: val('g-allergies').trim(), dislikes: val('g-dislikes').trim(),
+      fish: val('g-fish'), spicy: val('g-spicy'), notes: val('g-notes').trim(),
+      drinks: [...document.querySelectorAll('#g-drinks .chip.on')].map(b => b.dataset.v),
+    };
+    // אם שום דבר לא השתנה – אין מה לשמור
+    const old = S.guests.find(q => q.id === id);
+    const same = old && Object.keys(g).every(k => JSON.stringify(old[k] ?? '') === JSON.stringify(g[k] ?? ''));
+    if (!same) change(s => { let x = s.guests.find(q => q.id === id); if (!x) { x = { id }; s.guests.push(x); } Object.assign(x, g); }, 'אורח: ' + name);
+    if (closing) { if (!same) toast('נשמר: ' + name); return; }
+    sub.sheet = { type: 'guest', id }; toast('נשמר'); renderSheet();
+  },
+  // בחירה/ביטול של אפשרות בטופס (נשמר רק כשלוחצים "שמור")
+  toggleChip: el => el.classList.toggle('on'),
+  delGuest: el => { if (!confirm('למחוק את האורח?')) return; change(s => { s.guests = s.guests.filter(x => x.id !== el.dataset.id); }, 'מחיקת אורח'); closeSheet(); render(); },
+
+  // עוד
+  doc: el => { sub.sheet = { type: 'doc', id: el.dataset.id }; renderSheet(); },
+  copyMsg: el => copy(fillTemplate(S.messages.find(m => m.id === el.dataset.id).text)),
+  addBudget: () => { const t = val('new-budget').trim(); if (!t) return; change(s => s.budget.push({ id: uid('b'), title: t, low: 0, high: 0, actual: null }), 'סעיף: ' + t); },
+  theme: el => { lsSet(KEYS.theme, el.dataset.v); applyTheme(); render(); },
+  connect: async () => {
+    cfg = { ...cfg, owner: val('c-owner').trim(), repo: val('c-repo').trim(), token: val('c-token').trim() };
+    if (!hasRemote()) return toast('צריך למלא את שלושת השדות');
+    try {
+      toast('בודק חיבור…');
+      const r = await remoteLoad();
+      lsSet(KEYS.cfg, cfg);
+      if (pending.length && confirm('יש במכשיר הזה שינויים שעוד לא נשמרו. לשמור אותם ב-GitHub? (ביטול = לטעון את הגרסה מ-GitHub)')) {
+        sha = r.sha; scheduleSync();
+      } else { S = r.data; sha = r.sha; pending = []; saveCache(); setSync('ok'); }
+      toast('מחובר ✓'); render();
+    } catch (e) {
+      // אם הקובץ עוד לא קיים במאגר – יוצרים אותו מהנתונים שבמכשיר
+      if (String(e.message).includes('404') && confirm('המאגר נמצא אבל אין בו עדיין data.json. ליצור אותו מהנתונים שבמכשיר?')) {
+        lsSet(KEYS.cfg, cfg); sha = null; pending.push(() => {}); changeNotes.push('יצירת קובץ הנתונים'); scheduleSync(); render();
+      } else toast('החיבור נכשל: ' + e.message);
+    }
+  },
+  disconnect: () => { if (!confirm('לנתק את הסנכרון במכשיר הזה? הנתונים יישארו במכשיר.')) return; cfg = { ...cfg, token: '' }; lsSet(KEYS.cfg, cfg); setSync('local'); render(); },
+  export: () => {
+    const blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = 'dinner-backup-' + new Date().toISOString().slice(0, 10) + '.json'; a.click();
+  },
+};
+
+function copy(text) {
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast('הועתק ✓')).catch(() => prompt('העתק מכאן:', text));
+}
+
+// לחיצה על כל דבר עם data-act מפעילה את הפעולה המתאימה מהרשימה למעלה
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  // כפתור קטן בתוך שורה לחיצה – לא להפעיל גם את השורה
+  e.stopPropagation();
+  const fn = actions[el.dataset.act];
+  if (fn) { e.preventDefault(); fn(el); }
+});
+
+// שינוי בשדה טקסט (נשמר כשיוצאים מהשדה)
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.id === 'importFile') return importFile(el.files[0]);
+  const f = el.dataset.field; if (!f) return;
+  const v = el.value;
+  if (f === 'event') {
+    const k = el.dataset.k;
+    const num = ['diners', 'helpers', 'stations', 'price', 'payers'].includes(k);
+    change(s => { s.event[k] = num ? Number(v) : v; }, 'פרטי אירוע: ' + k);
+  }
+  if (f === 'dishNote') change(s => { s.dishes.find(d => d.id === el.dataset.id).note = v; }, 'הערה למנה');
+  if (f === 'actual') change(s => { s.budget.find(l => l.id === el.dataset.id).actual = v === '' ? null : Number(v); }, 'הוצאה בפועל');
+  if (f === 'msg') change(s => { s.messages.find(m => m.id === el.dataset.id).text = v; }, 'תבנית הודעה');
+  if (f === 'feedback') change(s => { s.feedback[el.dataset.k] = v; }, 'משוב');
+});
+
+function importFile(file) {
+  if (!file) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const data = JSON.parse(r.result);
+      if (!data.dishes || !data.event) throw new Error();
+      if (!confirm('לטעון את הגיבוי? הוא יחליף את הנתונים הנוכחיים.')) return;
+      change(s => { Object.keys(s).forEach(k => delete s[k]); Object.assign(s, JSON.parse(r.result)); }, 'טעינת גיבוי');
+      toast('הגיבוי נטען ✓');
+    } catch (e) { toast('הקובץ לא נראה כמו גיבוי של האפליקציה'); }
+  };
+  r.readAsText(file);
+}
+
+document.getElementById('tabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  tab = b.dataset.tab; if (tab === 'more') sub.more = 'menu';
+  closeSheet(); render(); window.scrollTo(0, 0);
+});
+document.getElementById('sheetClose').addEventListener('click', () => closeSheet());
+document.getElementById('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
+document.getElementById('syncBtn').addEventListener('click', () => {
+  if (!hasRemote()) { tab = 'more'; sub.more = 'settings'; render(); return; }
+  if (pending.length) sync(); else poll().then(() => toast('בדקתי – הכול מעודכן'));
+});
+
+function applyTheme() {
+  const t = lsGet(KEYS.theme, 'auto');
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', t);
+}
+
+// =========================================================
+// חלק 7: הפעלה
+// =========================================================
+
+/* שדרוגי נתונים: כל שינוי שאני מכניס לנתונים (למשל מחיר חדש) נכתב כאן כ"שלב",
+   ומוחל רק על השדות שהוא נוגע בהם. אורחים, סימונים והערות שלך לא נמחקים לעולם.
+   מחזיר true אם משהו השתנה. */
+function upgrade(s) {
+  if (!s || !s.event) return false;
+  const from = s.rev || 1;
+  if (from < 2) {
+    s.event.price = 280;
+    s.event.payers = 12;
+    const m2 = (s.messages || []).find(m => m.id === 'm2');
+    if (m2) m2.text = m2.text.replace('יין אדום, יין לבן, ערק, או בלי אלכוהול.', 'יין לבן, יין אדום, ערק, בירה, או שתייה קלה (אפשר כמה).');
+    (s.guests || []).forEach(g => { if (!Array.isArray(g.drinks)) g.drinks = drinksOf(g); });
+  }
+  s.rev = Math.max(from, 2);
+  return from < 2;
+}
+
+async function init() {
+  applyTheme();
+  const cache = lsGet(KEYS.cache, null);
+  if (cache && cache.state) {
+    S = cache.state; sha = cache.sha;
+    // אם נשארו שינויים שלא נשמרו מהפעם הקודמת – נסמן אותם לשמירה
+    if (cache.dirty) { pending.push(() => {}); changeNotes.push('שינויים שנשמרו במכשיר'); }
+    render();
+  }
+  if (hasRemote()) {
+    try {
+      const r = await remoteLoad();
+      if (pending.length && cache && cache.sha === r.sha) {
+        scheduleSync(); // השינויים המקומיים שלנו חדשים יותר – שולחים
+      } else if (pending.length) {
+        // גם במכשיר וגם ב-GitHub יש שינויים. GitHub מנצח, אבל שומרים גיבוי של המקומי.
+        lsSet('dinner.localBackup', S);
+        S = r.data; sha = r.sha; pending = []; saveCache();
+        toast('נטענה הגרסה מ-GitHub. הגרסה המקומית נשמרה בגיבוי.');
+      } else { S = r.data; sha = r.sha; saveCache(); }
+      setSync(pending.length ? 'pending' : 'ok');
+    } catch (e) {
+      setSync('error');
+      if (!S) { document.getElementById('view').innerHTML = `<div class="card">לא הצלחתי לטעון מ-GitHub (${esc(e.message)}). בדוק חיבור לאינטרנט.</div>`; return; }
+      toast('אין חיבור ל-GitHub – עובד מהעותק שבמכשיר');
+    }
+  } else if (!S) {
+    // אין סנכרון ואין עותק – מנסים קובץ נתונים שנמצא ליד האפליקציה (למחשב המקומי)
+    try {
+      const res = await fetch('data.json', { cache: 'no-store' });
+      if (!res.ok) throw new Error();
+      S = await res.json(); saveCache();
+    } catch (e) {
+      document.getElementById('view').innerHTML = `<h2>ברוך הבא 👋</h2><div class="card">כדי להתחיל, חבר את האפליקציה למאגר הנתונים ב-GitHub.</div>`;
+      S = { event: { name: 'ניהול ארוחה', arrival: '19:30', diners: 12 }, dishes: [], shopping: [], prepTasks: [], timeline: [], guests: [], budget: [], messages: [], docs: [], feedback: {} };
+      tab = 'more'; sub.more = 'settings';
+    }
+    setSync('local');
+  } else setSync('local');
+  // עדכונים שאני (Claude) עושה בנתונים מוחלים על הנתונים הקיימים – בלי למחוק שום דבר שהזנת
+  if (upgrade(S)) { saveCache(); if (hasRemote()) { pending.push(() => {}); changeNotes.push('שדרוג נתונים'); scheduleSync(); } }
+  render();
+  setInterval(poll, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+  window.addEventListener('online', () => { if (pending.length) sync(); });
+}
+
+// רישום "עובד הרקע" – מה שמאפשר להתקין את האפליקציה ולפתוח אותה גם בלי אינטרנט
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+init();

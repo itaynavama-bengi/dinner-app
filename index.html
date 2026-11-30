@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ניהול ארוחה</title>
+  <!-- הקובץ שמאפשר "להתקין" את האתר כאפליקציה בטלפון ובמחשב -->
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#fdf7f4">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <!-- אותו גופן כמו באתר המתכונים -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&family=Rubik:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- פס עליון: שם האירוע ומצב הסנכרון -->
+  <header class="topbar">
+    <div class="topbar-title">
+      <div id="eventName">טוען…</div>
+      <div id="eventSub" class="muted"></div>
+    </div>
+    <button id="syncBtn" class="sync" title="סנכרון">●</button>
+  </header>
+
+  <!-- כאן מוצג המסך הנוכחי. app.js ממלא את זה -->
+  <main id="view"></main>
+
+  <!-- תפריט תחתון -->
+  <nav class="tabs" id="tabs">
+    <button data-tab="home">🏠<span>בית</span></button>
+    <button data-tab="prep">🗓️<span>הכנות</span></button>
+    <button data-tab="dishes">🍽️<span>מנות</span></button>
+    <button data-tab="shop">🛒<span>קניות</span></button>
+    <button data-tab="guests">👥<span>אורחים</span></button>
+    <button data-tab="more">☰<span>עוד</span></button>
+  </nav>
+
+  <!-- חלון קופץ כללי (כרטיס מתכון, עריכת אורח וכו') -->
+  <div id="sheet" class="sheet hidden">
+    <div class="sheet-box">
+      <button class="sheet-close" id="sheetClose">✕</button>
+      <div id="sheetBody"></div>
+    </div>
+  </div>
+
+  <!-- הודעה קצרה שמופיעה לרגע בתחתית -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
