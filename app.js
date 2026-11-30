@@ -110,6 +110,7 @@ function scheduleSync() {
 }
 
 async function sync() {
+  if (S && S._placeholder) { pending = []; return; } // שלד ריק – לא שולחים
   if (!hasRemote() || syncing || pending.length === 0) return;
   syncing = true;
   const sending = pending.slice();
@@ -899,7 +900,7 @@ const actions = {
       toast('בודק חיבור…');
       const r = await remoteLoad();
       lsSet(KEYS.cfg, cfg);
-      if (pending.length && confirm('יש במכשיר הזה שינויים שעוד לא נשמרו. לשמור אותם ב-GitHub? (ביטול = לטעון את הגרסה מ-GitHub)')) {
+      if (!S._placeholder && pending.length && confirm('יש במכשיר הזה שינויים שעוד לא נשמרו. לשמור אותם ב-GitHub? (ביטול = לטעון את הגרסה מ-GitHub)')) {
         sha = r.sha; scheduleSync();
       } else { S = r.data; sha = r.sha; pending = []; saveCache(); setSync('ok'); }
       toast('מחובר ✓'); render();
@@ -1015,7 +1016,9 @@ async function init() {
   if (hasRemote()) {
     try {
       const r = await remoteLoad();
-      if (pending.length && cache && cache.sha === r.sha) {
+      if (S && S._placeholder) {
+        S = r.data; sha = r.sha; pending = []; saveCache();
+      } else if (pending.length && cache && cache.sha === r.sha) {
         scheduleSync(); // השינויים המקומיים שלנו חדשים יותר – שולחים
       } else if (pending.length) {
         // גם במכשיר וגם ב-GitHub יש שינויים. GitHub מנצח, אבל שומרים גיבוי של המקומי.
@@ -1037,7 +1040,8 @@ async function init() {
       S = await res.json(); saveCache();
     } catch (e) {
       document.getElementById('view').innerHTML = `<h2>ברוך הבא 👋</h2><div class="card">כדי להתחיל, חבר את האפליקציה למאגר הנתונים ב-GitHub.</div>`;
-      S = { event: { name: 'ניהול ארוחה', arrival: '19:30', diners: 12 }, dishes: [], shopping: [], prepTasks: [], timeline: [], guests: [], budget: [], messages: [], docs: [], feedback: {} };
+      // _placeholder = שלד ריק זמני עד שמתחברים. הוא אף פעם לא נשמר ב-GitHub
+      S = { _placeholder: true, event: { name: 'ניהול ארוחה', arrival: '19:30', diners: 12 }, dishes: [], shopping: [], prepTasks: [], timeline: [], guests: [], budget: [], messages: [], docs: [], feedback: {} };
       tab = 'more'; sub.more = 'settings';
     }
     setSync('local');
