@@ -356,6 +356,9 @@ function viewHome() {
   const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
   let html = '';
 
+  // תמונת הפתיחה עם הכותרת "אוכל שעושה שמח"
+  html += `<div class="banner"><img src="banner.jpg" alt="אוכל שעושה שמח"></div>`;
+
   html += `<div class="countdown">`;
   if (n === null) html += `<div class="big">התאריך עוד לא נקבע</div><div>כשתקבע תאריך, כל ההכנות יסתדרו לפיו אוטומטית.</div><div style="margin-top:10px"><button class="btn ghost small" data-act="goto" data-to="settings">לקביעת תאריך</button></div>`;
   else if (n > 0) html += `<div class="big">עוד ${n} ימים</div><div>${fmtLongDate(eventDate())}, הגעה ב-${esc(S.event.arrival)}</div>`;

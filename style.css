@@ -278,3 +278,7 @@ textarea { min-height: 90px; resize: vertical; }
 .table-simple td, .table-simple th { padding: 8px 4px; border-bottom: 1px solid var(--line); text-align: right; }
 .table-simple th { color: var(--muted); font-weight: 500; }
 .table-simple input { min-height: 40px; padding: 6px 10px; width: 90px; }
+
+/* תמונת הפתיחה בדף הבית ("אוכל שעושה שמח") */
+.banner { border-radius: 22px; overflow: hidden; margin-bottom: 14px; box-shadow: 0 6px 18px rgba(142,44,107,.18); aspect-ratio: 1376 / 768; max-height: 300px; width: 100%; background: #3a2418; }
+.banner img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 92%; }
