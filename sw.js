@@ -2,7 +2,7 @@
    שומר עותק של קובצי האפליקציה בטלפון, כדי שתיפתח גם בלי אינטרנט.
    את הנתונים עצמם (מ-GitHub) הוא לא שומר – זה נעשה בקוד הראשי.
    כשמעדכנים את האפליקציה: להעלות את המספר בשורה הבאה. */
-const VERSION = 'dinner-v5';
+const VERSION = 'dinner-v6';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

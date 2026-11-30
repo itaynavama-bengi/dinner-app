@@ -111,6 +111,12 @@ function scheduleSync() {
 
 async function sync() {
   if (S && S._placeholder) { pending = []; return; } // שלד ריק – לא שולחים
+  // רשת ביטחון: לעולם לא שולחים ל-GitHub קובץ בלי מנות ובלי קניות (כנראה שלד ריק)
+  if (!(S.dishes || []).length && !(S.shopping || []).length) {
+    pending = []; setSync('error');
+    toast('לא נשמר: הנתונים במכשיר נראים ריקים. לחץ "חבר ובדוק" בהגדרות כדי לטעון מ-GitHub.');
+    return;
+  }
   if (!hasRemote() || syncing || pending.length === 0) return;
   syncing = true;
   const sending = pending.slice();
