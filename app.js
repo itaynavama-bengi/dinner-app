@@ -619,10 +619,13 @@ function viewJournal() {
 }
 
 function viewCosts() {
-  const sum = f => S.budget.reduce((s, l) => s + (Number(l[f]) || 0), 0);
-  const low = sum('low'), high = sum('high');
-  const actual = S.budget.reduce((s, l) => s + (l.actual === null || l.actual === '' ? 0 : Number(l.actual)), 0);
-  const filled = S.budget.filter(l => l.actual !== null && l.actual !== '').length;
+  // סעיפים רגילים של הארוחה, וסעיפי "ציוד חד-פעמי" (oneTime) שנשארים לארוחות הבאות – לא נכנסים לעלות לסועד
+  const dinner = S.budget.filter(l => !l.oneTime), equip = S.budget.filter(l => l.oneTime);
+  const sumOf = (list, f) => list.reduce((s, l) => s + (Number(l[f]) || 0), 0);
+  const actualOf = list => list.reduce((s, l) => s + (l.actual === null || l.actual === '' ? 0 : Number(l.actual)), 0);
+  const low = sumOf(dinner, 'low'), high = sumOf(dinner, 'high');
+  const actual = actualOf(dinner);
+  const filled = dinner.filter(l => l.actual !== null && l.actual !== '').length;
   const going = S.guests.filter(g => g.status === 'yes');
   const payers = Number(S.event.payers) || 0;
   const expectedIncome = payers * (Number(S.event.price) || 0);
@@ -632,7 +635,7 @@ function viewCosts() {
   let html = `<h2>עלויות ותקציב</h2>
   <div class="stats">
     <div class="stat"><b class="money">${f(low)}–${f(high)}</b><span>הערכה (₪)</span></div>
-    <div class="stat"><b class="money">${f(actual)}</b><span>בפועל (${filled}/${S.budget.length})</span></div>
+    <div class="stat"><b class="money">${f(actual)}</b><span>בפועל (${filled}/${dinner.length})</span></div>
     <div class="stat"><b class="money">${f(expectedIncome - costNow)}</b><span>רווח צפוי</span></div>
   </div>
   <div class="card">
@@ -642,11 +645,22 @@ function viewCosts() {
     עלות לסועד משלם (= המחיר המינימלי בלי הפסד): <b class="money">${payers ? f(costNow / payers) : '—'} ₪</b></div>
   </div>
   <h3>סעיפים</h3><div class="card"><table class="table-simple"><tr><th>סעיף</th><th>הערכה</th><th>בפועל</th></tr>`;
-  S.budget.forEach(l => {
-    html += `<tr><td>${esc(l.title)}</td><td class="money">${l.low === l.high ? f(l.low) : f(l.low) + '–' + f(l.high)}</td>
+  const rowOf = l => `<tr><td>${esc(l.title)}</td><td class="money">${l.low === l.high ? f(l.low) : f(l.low) + '–' + f(l.high)}</td>
       <td><input type="number" data-field="actual" data-id="${l.id}" value="${l.actual === null ? '' : esc(l.actual)}" placeholder="—"></td></tr>`;
-  });
+  dinner.forEach(l => { html += rowOf(l); });
   html += `</table><div class="row" style="margin-top:10px"><input type="text" id="new-budget" placeholder="סעיף חדש…"><button class="btn small" data-act="addBudget">הוסף</button></div></div>`;
+
+  // ציוד חד-פעמי: השקעה שנשארת לארוחות הבאות
+  const eLow = sumOf(equip, 'low'), eHigh = sumOf(equip, 'high'), eActual = actualOf(equip);
+  const eFilled = equip.filter(l => l.actual !== null && l.actual !== '').length;
+  const eNow = eFilled ? eActual : eHigh;
+  html += `<h3>ציוד חד-פעמי (השקעה)</h3>
+  <div class="card muted">כלים שקונים פעם אחת ונשארים לארוחות הבאות. לא נכנסים לעלות לסועד.<br>
+    הערכה: <b class="money">${f(eLow)}–${f(eHigh)} ₪</b> · בפועל: <b class="money">${f(eActual)} ₪</b> (${eFilled}/${equip.length})<br>
+    רווח הארוחה הזו אחרי קניית הציוד: <b class="money">${f(expectedIncome - costNow - eNow)} ₪</b></div>
+  <div class="card"><table class="table-simple"><tr><th>פריט</th><th>הערכה</th><th>בפועל</th></tr>`;
+  equip.forEach(l => { html += rowOf(l); });
+  html += `</table><div class="row" style="margin-top:10px"><input type="text" id="new-equip" placeholder="פריט ציוד חדש…"><button class="btn small" data-act="addEquip">הוסף</button></div></div>`;
   return html;
 }
 
@@ -947,6 +961,7 @@ const actions = {
   // עוד
   doc: el => { sub.sheet = { type: 'doc', id: el.dataset.id }; renderSheet(); },
   copyMsg: el => copy(fillTemplate(S.messages.find(m => m.id === el.dataset.id).text)),
+  addEquip: () => { const t = val('new-equip').trim(); if (!t) return; change(s => s.budget.push({ id: uid('e'), title: t, low: 0, high: 0, actual: null, oneTime: true }), 'ציוד: ' + t); },
   addBudget: () => { const t = val('new-budget').trim(); if (!t) return; change(s => s.budget.push({ id: uid('b'), title: t, low: 0, high: 0, actual: null }), 'סעיף: ' + t); },
   theme: el => { lsSet(KEYS.theme, el.dataset.v); applyTheme(); render(); },
   connect: async () => {
