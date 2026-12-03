@@ -368,6 +368,12 @@ function viewHome() {
 
   html += `<button class="btn hero block" data-act="dayof" style="margin-bottom:14px">⏱️ מצב יום האירוח</button>`;
 
+  // יומן הערות: כמה הערות עוד לא טופלו
+  const newNotes = (S.journal || []).filter(j => j.status !== 'done').length;
+  html += `<div class="card row" data-act="goto" data-to="journal" style="cursor:pointer">
+    <div class="box-ico">📝</div>
+    <div class="grow"><b>יומן הערות ותובנות</b><div class="muted">${newNotes ? newNotes + ' הערות מחכות ל-Claude' : 'כותבים כאן כל מה שעולה – Claude יעבור על זה בשיחה הבאה'}</div></div><span>‹</span></div>`;
+
   html += `<div class="stats">
     <div class="stat"><b>${st.chef}/${st.dishes}</b><span>מנות ברמת שף</span><div class="bar"><i style="width:${pct(st.chef, st.dishes)}%"></i></div></div>
     <div class="stat"><b>${st.prepDone}/${st.prepAll}</b><span>הכנות הושלמו</span><div class="bar"><i style="width:${pct(st.prepDone, st.prepAll)}%"></i></div></div>
@@ -569,15 +575,47 @@ function viewMore() {
   const page = sub.more || 'menu';
   const back = `<button class="btn ghost small" data-act="sub" data-k="more" data-v="menu" style="margin-bottom:8px">→ חזרה</button>`;
   if (page === 'menu') {
-    const items = [['costs', '💰', 'עלויות ותקציב'], ['messages', '💬', 'תבניות הודעות'], ['docs', '📄', 'מסמכי הארוחה'], ['feedback', '⭐', 'משוב וסיכום'], ['settings', '⚙️', 'הגדרות וסנכרון']];
+    const items = [['journal', '📝', 'יומן הערות ותובנות'], ['costs', '💰', 'עלויות ותקציב'], ['messages', '💬', 'תבניות הודעות'], ['docs', '📄', 'מסמכי הארוחה'], ['feedback', '⭐', 'משוב וסיכום'], ['settings', '⚙️', 'הגדרות וסנכרון']];
     return `<h2>עוד</h2><div class="card">${items.map(([k, i, t]) => `<div class="check" data-act="sub" data-k="more" data-v="${k}"><div class="box">${i}</div><div class="label">${t}</div><span>‹</span></div>`).join('')}</div>`;
   }
+  if (page === 'journal') return back + viewJournal();
   if (page === 'costs') return back + viewCosts();
   if (page === 'messages') return back + viewMessages();
   if (page === 'docs') return back + `<h2>מסמכי הארוחה</h2><div class="card">${S.docs.map(d => `<div class="check" data-act="doc" data-id="${d.id}"><div class="label">${esc(d.title)}</div><span>‹</span></div>`).join('')}</div>`;
   if (page === 'feedback') return back + viewFeedback();
   if (page === 'settings') return back + viewSettings();
   return '';
+}
+
+// ---------- יומן הערות ותובנות ----------
+/* כל הערה נשמרת ב-data.json תחת journal, ונשלחת ל-GitHub כמו כל השאר.
+   כשאיתי חוזר לשיחה, Claude קורא את ההערות החדשות, מציע שינויים לאישור,
+   ואחרי הביצוע מסמן "טופל" וכותב ב-reply מה נעשה. */
+let journalDraft = lsGet('dinner.journalDraft', '');   // טיוטה שלא נשמרה עדיין – נשארת גם אם יוצאים מהמסך
+function viewJournal() {
+  const list = (S.journal || []).slice().sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+  const waiting = list.filter(j => j.status !== 'done').length;
+  let html = `<h2>יומן הערות ותובנות</h2>
+  <div class="card">
+    <label class="field"><span>מה עלה לך? (תובנה מניסיון, רעיון, משהו לקנות, שינוי במתכון…)</span>
+    <textarea id="j-text" style="min-height:120px" placeholder="למשל: המלבי יצא רך מדי, לנסות 100 ג' קורנפלור">${esc(journalDraft)}</textarea></label>
+    <label class="field"><span>קשור למנה (לא חובה)</span><select id="j-dish"><option value="">—</option>${S.dishes.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></label>
+    <button class="btn block" data-act="addJournal">💾 שמור הערה</button>
+    <div class="muted" style="margin-top:8px">ההערות נשמרות ב-GitHub. בשיחה הבאה עם Claude הוא יעבור עליהן, יציע שינויים לאישורך, ויסמן כל הערה שטופלה.</div>
+  </div>`;
+  html += `<h3>${list.length ? `כל ההערות (${waiting} מחכות)` : 'עוד אין הערות'}</h3>`;
+  for (const j of list) {
+    const dish = j.dish ? S.dishes.find(d => d.id === j.dish) : null;
+    const when = j.at ? new Date(j.at).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+    html += `<div class="card journal">
+      <div class="row" style="margin-bottom:6px"><span class="tag ${j.status === 'done' ? 'ok' : 'warn'}">${j.status === 'done' ? '✅ טופל' : '🟡 מחכה'}</span>
+        <span class="muted grow">${esc(when)}${dish ? ' · ' + esc(dish.name) : ''}</span>
+        ${j.status !== 'done' ? `<button class="btn ghost small" data-act="delJournal" data-id="${j.id}">🗑️</button>` : ''}</div>
+      <div class="jtext">${esc(j.text)}</div>
+      ${j.reply ? `<div class="jreply"><b>Claude:</b> ${esc(j.reply)}</div>` : ''}
+    </div>`;
+  }
+  return html;
 }
 
 function viewCosts() {
@@ -897,6 +935,15 @@ const actions = {
   toggleChip: el => el.classList.toggle('on'),
   delGuest: el => { if (!confirm('למחוק את האורח?')) return; change(s => { s.guests = s.guests.filter(x => x.id !== el.dataset.id); }, 'מחיקת אורח'); closeSheet(); render(); },
 
+  // יומן
+  addJournal: () => {
+    const text = (val('j-text') || '').trim(); if (!text) return toast('צריך לכתוב משהו');
+    const dish = val('j-dish') || null;
+    change(s => { if (!s.journal) s.journal = []; s.journal.push({ id: uid('j'), at: new Date().toISOString(), text, dish, status: 'new', reply: '' }); }, 'יומן: הערה חדשה');
+    journalDraft = ''; lsSet('dinner.journalDraft', ''); toast('נשמר ✓'); render();
+  },
+  delJournal: el => { if (!confirm('למחוק את ההערה?')) return; change(s => { s.journal = (s.journal || []).filter(x => x.id !== el.dataset.id); }, 'יומן: מחיקה'); render(); },
+
   // עוד
   doc: el => { sub.sheet = { type: 'doc', id: el.dataset.id }; renderSheet(); },
   copyMsg: el => copy(fillTemplate(S.messages.find(m => m.id === el.dataset.id).text)),
@@ -940,6 +987,11 @@ document.addEventListener('click', e => {
   e.stopPropagation();
   const fn = actions[el.dataset.act];
   if (fn) { e.preventDefault(); fn(el); }
+});
+
+// טיוטת היומן נשמרת תוך כדי הקלדה, כדי שלא תלך לאיבוד
+document.addEventListener('input', e => {
+  if (e.target.id === 'j-text') { journalDraft = e.target.value; lsSet('dinner.journalDraft', journalDraft); }
 });
 
 // שינוי בשדה טקסט (נשמר כשיוצאים מהשדה)

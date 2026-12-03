@@ -282,3 +282,8 @@ textarea { min-height: 90px; resize: vertical; }
 /* תמונת הפתיחה בדף הבית ("אוכל שעושה שמח") */
 .banner { border-radius: 22px; overflow: hidden; margin-bottom: 14px; box-shadow: 0 6px 18px rgba(142,44,107,.18); aspect-ratio: 1376 / 768; max-height: 300px; width: 100%; background: #3a2418; }
 .banner img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 92%; }
+
+/* יומן הערות */
+.box-ico { font-size: 26px; line-height: 1; }
+.journal .jtext { white-space: pre-wrap; line-height: 1.5; }
+.journal .jreply { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--tint-herb); color: var(--text, inherit); white-space: pre-wrap; font-size: 14px; }
