@@ -13,12 +13,15 @@
   --bg: #fdf7f4;          /* רקע ורוד-שמנת */
   --card: #ffffff;
   --text: #2a1f2d;
-  --muted: #85768a;
+  --muted: #6e5f73;
   --line: #f0e4ea;
   --tint-beet: #f7e8f1;   /* גוונים רכים לרקעים צבעוניים */
   --tint-herb: #e5f5ec;
   --tint-turmeric: #fdf3d3;
   --tint-chili: #fde8e8;
+  --ok-text: #1d7446;     /* טקסט כהה יותר על תוויות – קל לקרוא */
+  --warn-text: #805d00;
+  --bad-text: #b42d33;
   --on-brand: #ffffff;    /* צבע טקסט על כפתור סגול */
   --shadow: 0 2px 10px rgba(142, 44, 107, .07);
   --radius: 20px;
@@ -29,14 +32,14 @@
   :root:not([data-theme="light"]) {
     --beet: #e07bbd; --beet-2: #f0a3d3; --herb: #4fd18f; --turmeric: #ffd23f; --chili: #ff7a7e;
     --bg: #17111a; --card: #221a26; --text: #f6eef7; --muted: #a897ad; --line: #352a3a;
-    --tint-beet: #3a2234; --tint-herb: #183428; --tint-turmeric: #3a3115; --tint-chili: #3d1f22;
+    --tint-beet: #3a2234; --tint-herb: #183428; --tint-turmeric: #3a3115; --tint-chili: #3d1f22; --ok-text: #4fd18f; --warn-text: #ffd23f; --bad-text: #ff7a7e;
     --on-brand: #1c0f19; --shadow: none;
   }
 }
 :root[data-theme="dark"] {
   --beet: #e07bbd; --beet-2: #f0a3d3; --herb: #4fd18f; --turmeric: #ffd23f; --chili: #ff7a7e;
   --bg: #17111a; --card: #221a26; --text: #f6eef7; --muted: #a897ad; --line: #352a3a;
-  --tint-beet: #3a2234; --tint-herb: #183428; --tint-turmeric: #3a3115; --tint-chili: #3d1f22;
+  --tint-beet: #3a2234; --tint-herb: #183428; --tint-turmeric: #3a3115; --tint-chili: #3d1f22; --ok-text: #4fd18f; --warn-text: #ffd23f; --bad-text: #ff7a7e;
   --on-brand: #1c0f19; --shadow: none;
 }
 
@@ -79,11 +82,14 @@ h2, h3, #eventName, .stat b, .countdown .big, .slot .time, .dayof .clock { font-
     var(--tint-beet);
 }
 .topbar-title { flex: 1; min-width: 0; }
+#eventSub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 #eventName { font-weight: 700; font-size: 18px; color: var(--beet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sync {
   border: 0; background: var(--tint-herb); color: var(--herb);
-  width: 40px; height: 40px; border-radius: 50%; font-size: 16px; cursor: pointer;
+  width: 44px; height: 44px; border-radius: 50%; font-size: 16px; cursor: pointer;
+  display: grid; place-items: center; flex: 0 0 44px;
 }
+.sync svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .sync.pending { background: var(--tint-turmeric); color: #b88a00; }
 .sync.error { background: var(--tint-chili); color: var(--chili); }
 .sync.local { background: var(--line); color: var(--muted); }
@@ -179,9 +185,9 @@ h3 { font-size: 17px; font-weight: 600; margin: 22px 4px 10px; color: var(--beet
 }
 .chip.on { background: var(--beet); color: var(--on-brand); border-color: var(--beet); }
 .tag { display: inline-block; font-size: 12px; padding: 2px 10px; border-radius: 999px; background: var(--line); color: var(--muted); }
-.tag.ok { background: var(--tint-herb); color: var(--herb); }
-.tag.warn { background: var(--tint-turmeric); color: #a67c00; }
-.tag.bad { background: var(--tint-chili); color: var(--chili); }
+.tag.ok { background: var(--tint-herb); color: var(--ok-text); }
+.tag.warn { background: var(--tint-turmeric); color: var(--warn-text); }
+.tag.bad { background: var(--tint-chili); color: var(--bad-text); }
 :root[data-theme="dark"] .tag.warn { color: var(--turmeric); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tag.warn { color: var(--turmeric); } }
 
@@ -215,6 +221,8 @@ textarea { min-height: 90px; resize: vertical; }
   display: flex; flex-direction: column; align-items: center; gap: 1px;
 }
 .tabs button span { font-size: 11px; font-weight: 500; }
+.tabs button svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; margin-bottom: 2px; }
+.tabs button.on svg { stroke-width: 2.3; }
 .tabs button.on { background: var(--tint-beet); color: var(--beet); }
 .tabs button.on span { font-weight: 700; }
 
@@ -290,3 +298,23 @@ textarea { min-height: 90px; resize: vertical; }
 
 /* שורת סה"כ בטבלאות העלויות */
 .table-simple tr.total td { border-top: 2px solid var(--line); }
+
+/* ---------- דף הבית: תמונה עם ספירה לאחור עליה ---------- */
+.hero-photo { position: relative; border-radius: 26px; overflow: hidden; margin-bottom: 6px; aspect-ratio: 1376 / 768; max-height: 340px; width: 100%; background: #3a2418; box-shadow: 0 6px 18px rgba(142,44,107,.18); }
+.hero-photo img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 92%; }
+/* הצללה כהה למעלה כדי שהטקסט הלבן ייקרא היטב */
+.hero-photo::before { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(30,10,25,.72) 0%, rgba(30,10,25,.35) 38%, rgba(30,10,25,0) 60%); pointer-events: none; }
+.hero-text { position: absolute; top: 14px; right: 16px; left: 16px; color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.35); }
+.hero-text .big { font-family: 'Rubik', 'Heebo', sans-serif; font-size: 28px; font-weight: 700; line-height: 1.1; }
+.hero-text .line { font-size: 14px; margin-top: 4px; opacity: .95; }
+.hero-text .btn.ghost { background: rgba(255,255,255,.95); color: #8e2c6b; text-shadow: none; margin-top: 6px; }
+.hero-dayof { position: absolute; top: 12px; left: 12px; border: 0; border-radius: 999px; padding: 8px 12px; min-height: 40px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; background: rgba(255,255,255,.88); color: #2a1f2d; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.hero-text { padding-left: 118px; }
+h3.first { margin-top: 14px; }
+
+/* ---------- רשימת מנות: נקודת מצב אחת ---------- */
+.dish-row .dot { width: 10px; height: 10px; flex: 0 0 10px; border-radius: 50%; background: var(--line); }
+.dish-row .dot.ok { background: var(--herb); }
+.dish-row .dot.warn { background: var(--turmeric); }
+.dish-row .dot.bad { background: var(--chili); }
+.dish-row .tag { flex: 0 0 auto; }

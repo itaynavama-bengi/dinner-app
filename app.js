@@ -161,10 +161,18 @@ async function poll() {
   } catch (e) { setSync('error'); }
 }
 
+// סמלי הסנכרון: ענן עם וי = הכול שמור ב-GitHub; ענן עם חץ = שומר; ענן עם ! = שגיאה; טלפון = שמור רק במכשיר
+const SYNC_ICONS = {
+  ok: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 9.2 4.5 4.5 0 0 0 7 18z"/><path d="m9.5 13.6 1.9 1.9 3.4-3.8"/>',
+  pending: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 9.2 4.5 4.5 0 0 0 7 18z"/><path d="M12 16v-4.5m0 0-2 2m2-2 2 2"/>',
+  error: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 9.2 4.5 4.5 0 0 0 7 18z"/><path d="M12 11v2.6M12 15.6v.1"/>',
+  local: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
+};
 function setSync(state) {
   syncState = state;
   const b = document.getElementById('syncBtn');
   b.className = 'sync ' + (state === 'ok' ? '' : state);
+  b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${SYNC_ICONS[state] || SYNC_ICONS.ok}</svg>`;
   b.title = { ok: 'מסונכרן עם GitHub', pending: 'שומר…', error: 'שגיאת סנכרון – לחץ לנסות שוב', local: 'שמור רק במכשיר הזה' }[state];
 }
 
@@ -341,7 +349,7 @@ function render() {
   document.getElementById('eventName').textContent = S.event.name;
   const d = eventDate();
   document.getElementById('eventSub').textContent =
-    (d ? fmtLongDate(d) + ' · ' + S.event.arrival : 'תאריך עוד לא נקבע') + ' · ' + S.event.diners + ' סועדים';
+    (d ? d.toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: 'numeric' }) + ' · ' + S.event.arrival : 'תאריך עוד לא נקבע') + ' · ' + S.event.diners + ' סועדים';
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   const views = { home: viewHome, prep: viewPrep, dishes: viewDishes, shop: viewShop, guests: viewGuests, more: viewMore };
   document.getElementById('view').innerHTML = views[tab]();
@@ -354,25 +362,38 @@ function viewHome() {
   const st = stats();
   const n = daysToEvent();
   const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+  const near = n !== null && n <= 2 && n >= 0;   // יומיים לפני האירוע ועד היום עצמו
   let html = '';
 
-  // תמונת הפתיחה עם הכותרת "אוכל שעושה שמח"
-  html += `<div class="banner"><img src="banner.jpg" alt="אוכל שעושה שמח"></div>`;
+  // תמונת הפתיחה, ועליה הספירה לאחור
+  let big, line;
+  if (n === null) { big = 'התאריך עוד לא נקבע'; line = `<button class="btn ghost small" data-act="goto" data-to="settings">לקביעת תאריך</button>`; }
+  else if (n > 0) { big = `עוד ${n} ימים`; line = `${esc(eventDate().toLocaleDateString('he-IL', { day: 'numeric', month: 'long', year: 'numeric' }))} · ${esc(S.event.arrival)}`; }
+  else if (n === 0) { big = 'היום זה קורה! 🎉'; line = `הגעה ב-${esc(S.event.arrival)}`; }
+  else { big = `האירוע היה לפני ${-n} ימים`; line = 'זה הזמן לאסוף משוב'; }
+  html += `<div class="hero-photo">
+    <img src="banner.jpg" alt="אוכל שעושה שמח">
+    <div class="hero-text"><div class="big">${big}</div><div class="line">${line}</div></div>
+    ${near ? '' : `<button class="hero-dayof" data-act="dayof" title="מצב יום האירוח">⏱️ יום האירוח</button>`}
+  </div>`;
+  // קרוב לאירוע – הכפתור הגדול חוזר
+  if (near) html += `<button class="btn hero block" data-act="dayof" style="margin-bottom:14px">⏱️ מצב יום האירוח</button>`;
 
-  html += `<div class="countdown">`;
-  if (n === null) html += `<div class="big">התאריך עוד לא נקבע</div><div>כשתקבע תאריך, כל ההכנות יסתדרו לפיו אוטומטית.</div><div style="margin-top:10px"><button class="btn ghost small" data-act="goto" data-to="settings">לקביעת תאריך</button></div>`;
-  else if (n > 0) html += `<div class="big">עוד ${n} ימים</div><div>${fmtLongDate(eventDate())}, הגעה ב-${esc(S.event.arrival)}</div>`;
-  else if (n === 0) html += `<div class="big">היום זה קורה! 🎉</div><div>הגעה ב-${esc(S.event.arrival)}</div>`;
-  else html += `<div class="big">האירוע היה לפני ${-n} ימים</div><div>זה הזמן לאסוף משוב</div>`;
+  // התראות אלרגיה
+  for (const a of allergyAlerts()) {
+    html += `<div class="card alert"><b>⚠️ ${esc(a.guest.name)}: ${esc(a.allergens.join(', '))}</b><div class="muted">מנות לבדוק: ${a.dishes.map(d => esc(d.name)).join(' · ')}</div></div>`;
+  }
+
+  // משימות קרובות – הדבר הראשון שצריך לראות
+  const open = S.prepTasks.filter(t => !t.done).sort((a, b) => b.days - a.days);
+  // משימות שמועדן עבר או שמגיע בשבוע הקרוב. אם אין כאלה – 3 המשימות הבאות בתור
+  let upcoming = n === null ? [] : open.filter(t => t.days >= n - 7);
+  let title = 'מה עכשיו (השבוע הקרוב)';
+  if (!upcoming.length) { upcoming = open.slice(0, 3); title = 'הבא בתור'; }
+  html += `<h3 class="first">${title}</h3><div class="card">`;
+  if (!upcoming.length) html += `<div class="empty">כל ההכנות הושלמו 👌</div>`;
+  for (const t of upcoming.slice(0, 8)) html += taskRow(t);
   html += `</div>`;
-
-  html += `<button class="btn hero block" data-act="dayof" style="margin-bottom:14px">⏱️ מצב יום האירוח</button>`;
-
-  // יומן הערות: כמה הערות עוד לא טופלו
-  const newNotes = (S.journal || []).filter(j => j.status !== 'done').length;
-  html += `<div class="card row" data-act="goto" data-to="journal" style="cursor:pointer">
-    <div class="box-ico">📝</div>
-    <div class="grow"><b>יומן הערות ותובנות</b><div class="muted">${newNotes ? newNotes + ' הערות מחכות ל-Claude' : 'כותבים כאן כל מה שעולה – Claude יעבור על זה בשיחה הבאה'}</div></div><span>‹</span></div>`;
 
   html += `<div class="stats">
     <div class="stat"><b>${st.chef}/${st.dishes}</b><span>מנות ברמת שף</span><div class="bar"><i style="width:${pct(st.chef, st.dishes)}%"></i></div></div>
@@ -380,24 +401,15 @@ function viewHome() {
     <div class="stat"><b>${st.have}/${st.items}</b><span>מצרכים שיש</span><div class="bar"><i style="width:${pct(st.have, st.items)}%"></i></div></div>
   </div>`;
 
+  // יומן הערות: כמה הערות עוד לא טופלו
+  const newNotes = (S.journal || []).filter(j => j.status !== 'done').length;
+  html += `<div class="card row" data-act="goto" data-to="journal" style="cursor:pointer">
+    <div class="box-ico">📝</div>
+    <div class="grow"><b>יומן הערות ותובנות</b><div class="muted">${newNotes ? newNotes + ' הערות מחכות ל-Claude' : 'כותבים כאן כל מה שעולה – Claude יעבור על זה בשיחה הבאה'}</div></div><span>‹</span></div>`;
+
   html += `<div class="card row" data-act="tab" data-to="guests" style="cursor:pointer">
+    <div class="box-ico">👥</div>
     <div class="grow"><b>אורחים</b><div class="muted">${st.going} מגיעים מתוך ${S.event.diners} מקומות · ${st.paid} שילמו · ${st.answered} ענו על השאלון</div></div><span>‹</span></div>`;
-
-  // התראות אלרגיה
-  for (const a of allergyAlerts()) {
-    html += `<div class="card alert"><b>⚠️ ${esc(a.guest.name)}: ${esc(a.allergens.join(', '))}</b><div class="muted">מנות לבדוק: ${a.dishes.map(d => esc(d.name)).join(' · ')}</div></div>`;
-  }
-
-  // משימות קרובות
-  const open = S.prepTasks.filter(t => !t.done).sort((a, b) => b.days - a.days);
-  // משימות שמועדן עבר או שמגיע בשבוע הקרוב. אם אין כאלה – 3 המשימות הבאות בתור
-  let upcoming = n === null ? [] : open.filter(t => t.days >= n - 7);
-  let title = 'מה עכשיו (השבוע הקרוב)';
-  if (!upcoming.length) { upcoming = open.slice(0, 3); title = 'הבא בתור'; }
-  html += `<h3>${title}</h3><div class="card">`;
-  if (!upcoming.length) html += `<div class="empty">כל ההכנות הושלמו 👌</div>`;
-  for (const t of upcoming.slice(0, 8)) html += taskRow(t);
-  html += `</div>`;
 
   // מה חסר
   const notChef = S.dishes.filter(d => d.skill !== 'chef');
@@ -463,12 +475,11 @@ function viewDishes() {
   let course = null;
   S.dishes.slice().sort((a, b) => a.order - b.order).forEach(d => {
     if (d.course !== course) { if (course !== null) html += `</div>`; course = d.course; html += `<h3>${esc(course)}</h3><div class="card">`; }
-    const skillCls = d.skill === 'chef' ? 'ok' : d.skill === 'trial' ? 'warn' : '';
-    const prepCls = ['ready', 'frozen'].includes(d.prep) ? 'ok' : d.prep === 'doing' ? 'warn' : '';
-    html += `<div class="check" data-act="dish" data-id="${d.id}"><div class="label"><b>${esc(d.name)}</b>
-      <div class="meta">${esc(d.when)}</div>
-      <div class="chips" style="margin-top:4px"><span class="tag ${d.recipe ? 'ok' : 'bad'}">מתכון ${d.recipe ? 'סגור' : 'פתוח'}</span><span class="tag ${skillCls}">${SKILL[d.skill]}</span><span class="tag ${prepCls}">${PREP[d.prep]}</span>
-      ${d.allergens.map(a => `<span class="tag">${esc(a)}</span>`).join('')}</div></div><span>‹</span></div>`;
+    // מצב אחד ברור לכל מנה: מתכון פתוח (אדום) → בניסוי (צהוב) → ברמת שף (ירוק)
+    const [cls, label] = !d.recipe ? ['bad', 'מתכון פתוח'] : d.skill === 'chef' ? ['ok', 'ברמת שף'] : d.skill === 'trial' ? ['warn', 'בניסוי'] : ['', 'טרם נוסה'];
+    html += `<div class="check dish-row" data-act="dish" data-id="${d.id}"><span class="dot ${cls}" aria-hidden="true"></span><div class="label"><b>${esc(d.name)}</b>
+      <div class="meta">${esc(d.when)} · הכנה: ${esc(PREP[d.prep] || '')}</div></div>
+      <span class="tag ${cls}">${label}</span><span>‹</span></div>`;
   });
   html += `</div>`;
   return html;
