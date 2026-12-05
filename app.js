@@ -647,7 +647,10 @@ function viewCosts() {
   <h3>סעיפים</h3><div class="card"><table class="table-simple"><tr><th>סעיף</th><th>הערכה</th><th>בפועל</th></tr>`;
   const rowOf = l => `<tr><td>${esc(l.title)}</td><td class="money">${l.low === l.high ? f(l.low) : f(l.low) + '–' + f(l.high)}</td>
       <td><input type="number" data-field="actual" data-id="${l.id}" value="${l.actual === null ? '' : esc(l.actual)}" placeholder="—"></td></tr>`;
+  const range = (a, b) => (a === b ? f(a) : f(a) + '–' + f(b));
+  const totalRow = (a, b, act) => `<tr class="total"><td><b>סה"כ</b></td><td class="money"><b>${range(a, b)}</b></td><td class="money"><b>${f(act)}</b></td></tr>`;
   dinner.forEach(l => { html += rowOf(l); });
+  html += totalRow(low, high, actual);
   html += `</table><div class="row" style="margin-top:10px"><input type="text" id="new-budget" placeholder="סעיף חדש…"><button class="btn small" data-act="addBudget">הוסף</button></div></div>`;
 
   // ציוד חד-פעמי: השקעה שנשארת לארוחות הבאות
@@ -660,7 +663,18 @@ function viewCosts() {
     רווח הארוחה הזו אחרי קניית הציוד: <b class="money">${f(expectedIncome - costNow - eNow)} ₪</b></div>
   <div class="card"><table class="table-simple"><tr><th>פריט</th><th>הערכה</th><th>בפועל</th></tr>`;
   equip.forEach(l => { html += rowOf(l); });
+  html += totalRow(eLow, eHigh, eActual);
   html += `</table><div class="row" style="margin-top:10px"><input type="text" id="new-equip" placeholder="פריט ציוד חדש…"><button class="btn small" data-act="addEquip">הוסף</button></div></div>`;
+
+  // סיכום כולל: ארוחה + ציוד, הערכה מול בפועל, והכנסה
+  html += `<h3>סיכום כולל</h3><div class="card"><table class="table-simple">
+    <tr><th></th><th>הערכה</th><th>בפועל</th></tr>
+    <tr><td>עלות הארוחה</td><td class="money">${range(low, high)}</td><td class="money">${f(actual)}</td></tr>
+    <tr><td>ציוד חד-פעמי</td><td class="money">${range(eLow, eHigh)}</td><td class="money">${f(eActual)}</td></tr>
+    <tr class="total"><td><b>סה"כ הוצאות</b></td><td class="money"><b>${range(low + eLow, high + eHigh)}</b></td><td class="money"><b>${f(actual + eActual)}</b></td></tr>
+    <tr><td>הכנסה</td><td class="money">${f(expectedIncome)}</td><td class="money">${f(received)}</td></tr>
+    <tr class="total"><td><b>נשאר בכיס</b></td><td class="money"><b>${f(expectedIncome - high - eHigh)} עד ${f(expectedIncome - low - eLow)}</b></td><td class="money"><b>${f(received - actual - eActual)}</b></td></tr>
+  </table><div class="muted" style="margin-top:8px">"בפועל" = מה שרשמת עד עכשיו בהוצאות, ומה שהאורחים כבר שילמו.</div></div>`;
   return html;
 }
 

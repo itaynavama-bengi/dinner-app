@@ -287,3 +287,6 @@ textarea { min-height: 90px; resize: vertical; }
 .box-ico { font-size: 26px; line-height: 1; }
 .journal .jtext { white-space: pre-wrap; line-height: 1.5; }
 .journal .jreply { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--tint-herb); color: var(--text, inherit); white-space: pre-wrap; font-size: 14px; }
+
+/* שורת סה"כ בטבלאות העלויות */
+.table-simple tr.total td { border-top: 2px solid var(--line); }
