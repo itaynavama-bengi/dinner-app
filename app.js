@@ -195,6 +195,7 @@ function toast(text) {
 function openSheet(html) {
   document.getElementById('sheetBody').innerHTML = html;
   document.getElementById('sheet').classList.remove('hidden');
+  hydratePhotos();
 }
 function closeSheet() {
   // אם סוגרים כרטיס אורח בלי ללחוץ "שמור" – שומרים בכל זאת, כדי שלא ילך לאיבוד
@@ -353,6 +354,7 @@ function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   const views = { home: viewHome, prep: viewPrep, dishes: viewDishes, shop: viewShop, guests: viewGuests, more: viewMore };
   document.getElementById('view').innerHTML = views[tab]();
+  hydratePhotos();
   if (sub.sheet) renderSheet();
   if (sub.dayof) renderDayOf();
 }
@@ -406,6 +408,15 @@ function viewHome() {
   html += `<div class="card row" data-act="goto" data-to="journal" style="cursor:pointer">
     <div class="box-ico">📝</div>
     <div class="grow"><b>יומן הערות ותובנות</b><div class="muted">${newNotes ? newNotes + ' הערות מחכות ל-Claude' : 'כותבים כאן כל מה שעולה – Claude יעבור על זה בשיחה הבאה'}</div></div><span>‹</span></div>`;
+
+  // דף הערב וכלי אוכל
+  const tw = twCount();
+  html += `<div class="card row" data-act="goto" data-to="evening" style="cursor:pointer">
+    <div class="box-ico">📋</div>
+    <div class="grow"><b>דף הערב</b><div class="muted">מהלך הערב שלב אחרי שלב, ואיך כל צלחת אמורה להיראות</div></div><span>‹</span></div>`;
+  html += `<div class="card row" data-act="goto" data-to="tableware" style="cursor:pointer">
+    <div class="box-ico">🍽️</div>
+    <div class="grow"><b>כלי אוכל</b><div class="muted">${tw.all ? `${tw.have} יש · ${tw.missing} חסרים · ${tw.unknown} לא בדקתי` : 'רשימת הכלים שצריך לערב'}</div></div><span>‹</span></div>`;
 
   html += `<div class="card row" data-act="tab" data-to="guests" style="cursor:pointer">
     <div class="box-ico">👥</div>
@@ -495,6 +506,10 @@ function sheetDish(id) {
     <h3>רמה</h3><div class="chips">${chips('skill', SKILL)}</div>
     <h3>הכנה</h3><div class="chips">${chips('prep', PREP)}</div>
     ${d.insights.length ? `<h3>💡 תובנות מהניסויים</h3><div class="card md"><ul>${d.insights.map(i => `<li>${inline(i)}</li>`).join('')}</ul></div>` : ''}
+    <h3>🍽️ איך הצלחת נראית</h3>
+    <div class="card">${d.plating ? `<div class="ev-plating">${esc(d.plating)}</div>` : '<div class="muted">עוד אין הסבר.</div>'}
+      ${(d.photos || []).length ? `<div class="photos">${d.photos.map(p => photoThumb(p)).join('')}</div>` : ''}
+      <button class="btn ghost small" style="margin-top:8px" data-act="plating" data-id="${d.id}">✎ הסבר ותמונות</button></div>
     <h3>הערות שלי</h3>
     <textarea data-field="dishNote" data-id="${d.id}" placeholder="מה למדתי בניסוי האחרון…">${esc(d.note)}</textarea>
     <div class="row" style="margin-top:8px"><button class="btn ghost small" data-act="addInsight" data-id="${d.id}">העבר הערה לתובנות קבועות</button></div>
@@ -586,9 +601,11 @@ function viewMore() {
   const page = sub.more || 'menu';
   const back = `<button class="btn ghost small" data-act="sub" data-k="more" data-v="menu" style="margin-bottom:8px">→ חזרה</button>`;
   if (page === 'menu') {
-    const items = [['journal', '📝', 'יומן הערות ותובנות'], ['costs', '💰', 'עלויות ותקציב'], ['messages', '💬', 'תבניות הודעות'], ['docs', '📄', 'מסמכי הארוחה'], ['feedback', '⭐', 'משוב וסיכום'], ['settings', '⚙️', 'הגדרות וסנכרון']];
+    const items = [['evening', '📋', 'דף הערב (מהלך הערב וצלחות)'], ['tableware', '🍽️', 'כלי אוכל: מה יש ומה חסר'], ['journal', '📝', 'יומן הערות ותובנות'], ['costs', '💰', 'עלויות ותקציב'], ['messages', '💬', 'תבניות הודעות'], ['docs', '📄', 'מסמכי הארוחה'], ['feedback', '⭐', 'משוב וסיכום'], ['settings', '⚙️', 'הגדרות וסנכרון']];
     return `<h2>עוד</h2><div class="card">${items.map(([k, i, t]) => `<div class="check" data-act="sub" data-k="more" data-v="${k}"><div class="box">${i}</div><div class="label">${t}</div><span>‹</span></div>`).join('')}</div>`;
   }
+  if (page === 'evening') return back + viewEvening();
+  if (page === 'tableware') return back + viewTableware();
   if (page === 'journal') return back + viewJournal();
   if (page === 'costs') return back + viewCosts();
   if (page === 'messages') return back + viewMessages();
@@ -740,6 +757,262 @@ function viewSettings() {
   </div>`;
 }
 
+// ---------- דף הערב: איך כל הערב מתנהל, שלב אחרי שלב ----------
+/* הנתונים: S.evening.stages = שלבי הערב (שם, שעה ביחס להגעה, מנות, הערה, קבוצת כלים).
+   לכל מנה: plating = הסבר איך הצלחת אמורה להיראות, photos = תמונות שצילמת מראש.
+   הצעדים מהלו"ז של יום האירוח משויכים לבד לשלב לפי השעה שלהם. */
+function eveningStages() {
+  return ((S.evening && S.evening.stages) || []).slice().sort((a, b) => a.t - b.t);
+}
+
+function viewEvening() {
+  const stages = eveningStages();
+  const who = sub.evWho || 'הכול';
+  const slots = (S.timeline || []).slice().sort((a, b) => a.t - b.t);
+  let html = `<div class="section-title"><h2>דף הערב</h2><button class="btn ghost small no-print" data-act="printEvening">🖨️ הדפסה</button></div>
+  <div class="card muted ev-intro">מה קורה בכל שלב, ומה יוצא לשולחן. ליד כל מנה: איך הצלחת אמורה להיראות, ותמונות שצילמת מראש.
+  <span class="no-print">לחיצה על ✎ ליד מנה מוסיפה הסבר ותמונות.</span></div>
+  <div class="seg no-print">${['הכול', 'איתי', 'ילדים'].map(w => `<button class="btn small ${who === w ? '' : 'ghost'}" data-act="sub" data-k="evWho" data-v="${w}">${w}</button>`).join('')}</div>`;
+  if (!stages.length) html += `<div class="card empty">עוד אין שלבים לערב.<br>לחץ "+ שלב חדש" כדי להוסיף את הראשון.</div>`;
+
+  stages.forEach((st, idx) => {
+    const next = stages[idx + 1];
+    // צעדי הלו"ז ששעתם בין תחילת השלב הזה לתחילת השלב הבא
+    const mine = slots.filter(s => s.t >= st.t && (!next || s.t < next.t))
+      .filter(s => who === 'הכול' || s.who === who || s.who === 'כולם');
+    const dishes = (st.dishes || []).map(id => S.dishes.find(d => d.id === id)).filter(Boolean);
+    const tw = st.cat ? (S.tableware || []).filter(i => i.cat === st.cat) : [];
+    html += `<section class="ev-stage">
+      <div class="ev-head"><span class="ev-time">${slotTime(st.t)}</span><h3 class="grow">${esc(st.title)}</h3>
+        <button class="btn ghost small no-print" data-act="editStage" data-id="${st.id}">✎</button></div>`;
+    if (st.note) html += `<div class="card md ev-note">${md(st.note)}</div>`;
+    if (mine.length) {
+      html += `<div class="card ev-steps">`;
+      mine.forEach(s => {
+        html += `<div class="check ${s.done ? 'on' : ''}" data-act="toggleSlot" data-id="${s.id}"><div class="box">${s.done ? '✓' : ''}</div>
+          <div class="label"><b>${slotTime(s.t)}</b> ${esc(s.text)}<div class="meta">${esc(s.who)}${s.res ? ' · ' + esc(s.res) : ''}</div></div></div>`;
+      });
+      html += `</div>`;
+    }
+    dishes.forEach(d => { html += evDishCard(d); });
+    if (tw.length) {
+      html += `<div class="ev-tw"><span class="muted">כלים לשלב הזה:</span> ${tw.map(i => {
+        const [cls] = TW_STATE[twState(i)];
+        return `<span class="tag ${cls}">${esc(i.name)}${i.need ? ' ×' + i.need : ''}</span>`;
+      }).join(' ')}</div>`;
+    }
+    html += `</section>`;
+  });
+  const early = slots.filter(s => stages.length && s.t < stages[0].t).length;
+  if (early) html += `<div class="muted no-print" style="margin:4px 4px 12px">עוד ${early} צעדים מוקדמים יותר ביום נמצאים במסך "הכנות" ← "יום האירוח".</div>`;
+  html += `<button class="btn ghost block no-print" data-act="editStage" data-id="">+ שלב חדש</button>`;
+  return html;
+}
+
+// כרטיס של מנה אחת בדף הערב: איך מגישים + תמונות
+function evDishCard(d) {
+  const photos = d.photos || [];
+  return `<div class="card ev-dish">
+    <div class="row"><div class="grow"><b>${esc(d.name)}</b> <span class="tag">${esc(d.serving || '')}</span></div>
+      <button class="btn ghost small no-print" data-act="plating" data-id="${d.id}">✎</button></div>
+    ${d.plating ? `<div class="ev-plating">${esc(d.plating)}</div>` : `<div class="muted no-print">עוד אין הסבר איך הצלחת נראית.</div>`}
+    ${photos.length ? `<div class="photos">${photos.map(p => photoThumb(p)).join('')}</div>` : ''}
+  </div>`;
+}
+
+function photoThumb(p) {
+  return `<figure class="photo" data-act="viewPhoto" data-path="${esc(p.path)}"><img data-photo="${esc(p.path)}" alt="${esc(p.caption || 'תמונה של הצלחת')}">${p.caption ? `<figcaption>${esc(p.caption)}</figcaption>` : ''}</figure>`;
+}
+
+// חלון עריכה: הסבר ותמונות למנה
+function sheetPlating(id) {
+  const d = S.dishes.find(x => x.id === id);
+  if (!d) return '';
+  const photos = d.photos || [];
+  return `<h2>${esc(d.name)}</h2><div class="muted">${esc(d.course)} · ${esc(d.serving || '')}</div>
+    <h3>איך הצלחת אמורה להיראות</h3>
+    <textarea data-field="dishPlating" data-id="${d.id}" style="min-height:120px" placeholder="למשל: נבטים כמצע, הדג עור למעלה, פס ממרח לימון בצד, סומק מעל">${esc(d.plating || '')}</textarea>
+    <h3>תמונות</h3>
+    ${photos.length ? `<div class="photos edit">${photos.map(p => `<div class="photo-edit">${photoThumb(p)}
+      <input type="text" data-field="photoCap" data-dish="${d.id}" data-id="${p.id}" value="${esc(p.caption || '')}" placeholder="כיתוב (לא חובה)">
+      <button class="btn ghost small" data-act="delPhoto" data-dish="${d.id}" data-id="${p.id}">🗑️ מחק</button></div>`).join('')}</div>` : `<div class="muted" style="margin-bottom:10px">עוד אין תמונות. צלם את הצלחת כשאתה מכין אותה בניסוי, והיא תופיע כאן ובדף הערב.</div>`}
+    <label class="btn block" style="display:flex;align-items:center;justify-content:center;cursor:pointer">📷 הוסף תמונה<input type="file" accept="image/*" multiple id="photoFile" data-dish="${d.id}" hidden></label>
+    <div class="muted" style="margin-top:8px">התמונות נשמרות במאגר הפרטי שלך ב-GitHub, מוקטנות כדי שייטענו מהר, ונשמר מהן עותק גם בטלפון כדי שיופיעו גם בלי אינטרנט.</div>`;
+}
+
+// חלון עריכה: שלב בערב
+function sheetStage(id) {
+  const st = ((S.evening && S.evening.stages) || []).find(x => x.id === id) || { id: '', t: 0, title: '', note: '', dishes: [], cat: '' };
+  const cats = twCats();
+  return `<h2>${st.id ? 'עריכת שלב' : 'שלב חדש'}</h2>
+  <label class="field"><span>שם השלב</span><input type="text" id="st-title" value="${esc(st.title)}" placeholder="למשל: ראשונות"></label>
+  <label class="field"><span>מתי מתחיל</span><input type="time" id="st-time" value="${slotTime(st.t)}"></label>
+  <label class="field"><span>מה חשוב לזכור בשלב הזה (לא חובה)</span><textarea id="st-note" placeholder="למשל: הבת מפנה את צלחות הדג לפני המרק">${esc(st.note)}</textarea></label>
+  <label class="field"><span>מנות שיוצאות בשלב הזה</span></label>
+  <div class="chips" id="st-dishes" style="margin:-6px 0 14px">${S.dishes.slice().sort((a, b) => a.order - b.order).map(d => `<button type="button" class="chip ${(st.dishes || []).includes(d.id) ? 'on' : ''}" data-act="toggleChip" data-v="${d.id}">${esc(d.name)}</button>`).join('')}</div>
+  <label class="field"><span>כלי אוכל להציג בשלב הזה</span><select id="st-cat"><option value="">—</option>${cats.map(c => `<option ${st.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+  <button class="btn block" data-act="saveStage" data-id="${st.id}">שמור</button>
+  ${st.id ? `<div style="margin-top:16px"><button class="btn danger small" data-act="delStage" data-id="${st.id}">מחק שלב</button></div>` : ''}`;
+}
+
+// ---------- תמונות של צלחות ----------
+/* כל תמונה נשמרת כקובץ בתיקייה photos במאגר הנתונים הפרטי (לא בתוך data.json),
+   ו-data.json שומר רק את הנתיב שלה. בטלפון נשמר עותק, כדי שהתמונות יופיעו גם בלי אינטרנט. */
+const PHOTO_CACHE = 'dinner-photos';
+const photoUrls = {};      // נתיב → כתובת תמונה שכבר נטענה
+
+function repoFileUrl(path) {
+  return `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path.split('/').map(encodeURIComponent).join('/')}`;
+}
+const photoKey = path => new Request(location.href.split('#')[0].replace(/[^/]*$/, '') + '__photo/' + encodeURIComponent(path));
+
+async function photoBlob(path) {
+  try { const c = await caches.open(PHOTO_CACHE); const r = await c.match(photoKey(path)); if (r) return await r.blob(); } catch (e) {}
+  if (!hasRemote()) return null;
+  const res = await fetch(repoFileUrl(path) + '?ref=' + encodeURIComponent(cfg.branch || 'main'), { headers: { ...apiHeaders(), Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  try { const c = await caches.open(PHOTO_CACHE); await c.put(photoKey(path), new Response(blob, { headers: { 'Content-Type': 'image/jpeg' } })); } catch (e) {}
+  return blob;
+}
+
+// ממלא את כל התמונות שעל המסך (אחרי כל ציור של מסך או חלון)
+function hydratePhotos() {
+  document.querySelectorAll('img[data-photo]:not([src])').forEach(async img => {
+    const path = img.dataset.photo;
+    if (!photoUrls[path]) {
+      const blob = await photoBlob(path).catch(() => null);
+      if (!blob) { img.closest('.photo') && img.closest('.photo').classList.add('missing'); return; }
+      photoUrls[path] = URL.createObjectURL(blob);
+    }
+    img.src = photoUrls[path];
+  });
+}
+
+// מקטין תמונה מהמצלמה (שיכולה להיות 5MB ויותר) לגודל סביר לפני השמירה
+async function shrinkImage(file, max = 1600) {
+  let src;
+  try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (e) {
+    src = await new Promise((ok, bad) => { const im = new Image(); im.onload = () => ok(im); im.onerror = bad; im.src = URL.createObjectURL(file); });
+  }
+  const w = src.width, h = src.height, k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.82));
+}
+function blobToBase64(blob) {
+  return new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = bad; r.readAsDataURL(blob); });
+}
+
+async function addPhotos(files, dishId) {
+  if (!files || !files.length) return;
+  if (!hasRemote()) return toast('כדי לשמור תמונות צריך חיבור ל-GitHub (בהגדרות)');
+  const d = S.dishes.find(x => x.id === dishId); if (!d) return;
+  for (const file of files) {
+    try {
+      toast('מעלה תמונה…');
+      const blob = await shrinkImage(file);
+      const path = `photos/${dishId}-${Date.now().toString(36)}.jpg`;
+      const res = await fetch(repoFileUrl(path), {
+        method: 'PUT', headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'תמונה ל' + d.name, content: await blobToBase64(blob), branch: cfg.branch || 'main' }),
+      });
+      if (!res.ok) throw new Error('GitHub החזיר שגיאה ' + res.status);
+      photoUrls[path] = URL.createObjectURL(blob);
+      try { const c = await caches.open(PHOTO_CACHE); await c.put(photoKey(path), new Response(blob, { headers: { 'Content-Type': 'image/jpeg' } })); } catch (e) {}
+      change(s => { const x = s.dishes.find(q => q.id === dishId); if (!x.photos) x.photos = []; x.photos.push({ id: uid('ph'), path, caption: '' }); }, 'תמונה ל' + d.name);
+      toast('התמונה נשמרה ✓');
+    } catch (e) { toast('לא הצלחתי לשמור את התמונה: ' + e.message); }
+  }
+}
+
+// מחיקה: מורידים מהרשימה, ומנסים למחוק גם את הקובץ (אם לא מצליחים – הוא פשוט נשאר במאגר)
+async function deletePhotoFile(path) {
+  if (!hasRemote()) return;
+  try {
+    const r = await fetch(repoFileUrl(path) + '?ref=' + encodeURIComponent(cfg.branch || 'main'), { headers: apiHeaders(), cache: 'no-store' });
+    if (!r.ok) return;
+    const j = await r.json();
+    await fetch(repoFileUrl(path), { method: 'DELETE', headers: { ...apiHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ message: 'מחיקת תמונה', sha: j.sha, branch: cfg.branch || 'main' }) });
+    const c = await caches.open(PHOTO_CACHE); await c.delete(photoKey(path));
+  } catch (e) {}
+}
+
+// תצוגת תמונה במסך מלא
+function showPhoto(path) {
+  let el = document.getElementById('photoView');
+  if (!el) { el = document.createElement('div'); el.id = 'photoView'; el.className = 'photo-view'; document.body.appendChild(el); el.addEventListener('click', () => el.remove()); }
+  el.innerHTML = `<img data-photo="${esc(path)}" alt=""><div class="muted">לחיצה סוגרת</div>`;
+  hydratePhotos();
+}
+
+// ---------- כלי אוכל: מה יש ומה חסר ----------
+/* כל פריט: name, cat (קבוצה), need (כמה צריך, לא חובה), owned (כמה יש לי, ריק = עוד לא בדקתי), note */
+const TW_CATS = ['פתיחה', 'ראשונות', 'עיקריות', 'קינוח ותה', 'כוסות', 'סכו"ם', 'מטבח ואפייה', 'שונות'];
+const TW_STATE = { have: ['ok', 'יש'], partial: ['warn', 'חסר חלק'], missing: ['bad', 'אין'], unknown: ['', 'לא בדקתי'] };
+function twCats() {
+  const extra = (S.tableware || []).map(i => i.cat).filter(c => c && !TW_CATS.includes(c));
+  return [...TW_CATS, ...new Set(extra)];
+}
+function twState(i) {
+  if (i.owned === null || i.owned === undefined || i.owned === '') return 'unknown';
+  const own = Number(i.owned) || 0, need = Number(i.need) || 0;
+  if (need) return own >= need ? 'have' : own > 0 ? 'partial' : 'missing';
+  return own > 0 ? 'have' : 'missing';
+}
+function twCount() {
+  const list = S.tableware || [];
+  const by = k => list.filter(i => twState(i) === k).length;
+  return { all: list.length, have: by('have'), missing: by('missing') + by('partial'), unknown: by('unknown') };
+}
+
+function viewTableware() {
+  const list = S.tableware || [];
+  const onlyMissing = sub.tw === 'missing';
+  const n = twCount();
+  let html = `<div class="section-title"><h2>כלי אוכל</h2><span class="muted">${n.have}/${n.all} יש</span></div>
+  <div class="stats">
+    <div class="stat"><b>${n.have}</b><span>יש</span></div>
+    <div class="stat"><b>${n.missing}</b><span>חסר</span></div>
+    <div class="stat"><b>${n.unknown}</b><span>לא בדקתי</span></div>
+  </div>
+  <div class="seg"><button class="btn small ${onlyMissing ? 'ghost' : ''}" data-act="sub" data-k="tw" data-v="all">הכול</button>
+  <button class="btn small ${onlyMissing ? '' : 'ghost'}" data-act="sub" data-k="tw" data-v="missing">רק מה שחסר או לא נבדק</button></div>
+  <div class="card muted">לחיצה על פריט מסמנת "יש" או "אין". ב-✎ אפשר לרשום כמה צריך וכמה יש לך.</div>`;
+  twCats().forEach((cat, ci) => {
+    const all = list.filter(i => i.cat === cat);
+    const items = onlyMissing ? all.filter(i => twState(i) !== 'have') : all;
+    html += `<h3>${esc(cat)} <span class="muted">(${all.filter(i => twState(i) === 'have').length}/${all.length})</span></h3><div class="card">`;
+    if (!items.length) html += `<div class="muted" style="padding:6px">${all.length ? 'הכול יש ✓' : 'עוד אין פריטים'}</div>`;
+    items.forEach(i => {
+      const stt = twState(i), [cls, label] = TW_STATE[stt];
+      const qty = i.need ? (i.owned === null || i.owned === undefined || i.owned === '' ? `צריך ${i.need}` : `יש ${i.owned} מתוך ${i.need}`) : '';
+      const tagText = stt === 'partial' ? `חסרים ${i.need - i.owned}` : label;
+      html += `<div class="check ${stt === 'have' ? 'on' : ''}" data-act="toggleTw" data-id="${i.id}"><div class="box">${stt === 'have' ? '✓' : ''}</div>
+        <div class="label">${esc(i.name)}${qty || i.note ? `<div class="meta">${esc(qty)}${qty && i.note ? ' · ' : ''}${esc(i.note || '')}</div>` : ''}</div>
+        <span class="tag ${cls}">${esc(tagText)}</span>
+        <button class="btn ghost small" data-act="editTw" data-id="${i.id}">✎</button></div>`;
+    });
+    html += `<div class="row" style="margin-top:8px"><input type="text" id="tw-new-${ci}" placeholder="פריט חדש…"><button class="btn small" data-act="addTw" data-ci="${ci}">הוסף</button></div></div>`;
+  });
+  html += `<button class="btn ghost block" data-act="copyTw">📋 העתק רשימת חוסרים (לשליחה בוואטסאפ)</button>`;
+  return html;
+}
+
+function sheetTw(id) {
+  const i = (S.tableware || []).find(x => x.id === id);
+  if (!i) return '';
+  return `<h2>עריכת כלי</h2>
+  <label class="field"><span>שם</span><input type="text" id="tw-name" value="${esc(i.name)}"></label>
+  <label class="field"><span>קבוצה</span><select id="tw-cat">${twCats().map(c => `<option ${i.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+  <div class="row"><label class="field grow"><span>כמה צריך (לא חובה)</span><input type="number" min="0" id="tw-need" value="${i.need ?? ''}"></label>
+  <label class="field grow"><span>כמה יש לי (ריק = לא בדקתי)</span><input type="number" min="0" id="tw-owned" value="${i.owned ?? ''}"></label></div>
+  <label class="field"><span>הערה (איפה זה, ממי לשאול, מה לקנות…)</span><input type="text" id="tw-note" value="${esc(i.note || '')}"></label>
+  <button class="btn block" data-act="saveTw" data-id="${i.id}">שמור</button>
+  <div style="margin-top:16px"><button class="btn danger small" data-act="delTw" data-id="${i.id}">מחק פריט</button></div>`;
+}
+
 // ---------- חלונות קופצים ----------
 function renderSheet() {
   const s = sub.sheet;
@@ -750,6 +1023,9 @@ function renderSheet() {
   if (s.type === 'task') html = sheetTask(s.id);
   if (s.type === 'slot') html = sheetSlot(s.id);
   if (s.type === 'item') html = sheetItem(s.cat, s.id);
+  if (s.type === 'plating') html = sheetPlating(s.id);
+  if (s.type === 'stage') html = sheetStage(s.id);
+  if (s.type === 'tw') html = sheetTw(s.id);
   // לא מציירים מחדש אם המשתמש באמצע הקלדה בחלון
   const a = document.activeElement;
   if (a && a.closest && a.closest('#sheet') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
@@ -828,6 +1104,7 @@ function renderDayOf() {
 
   let html = `<div class="row" style="margin-bottom:12px"><div class="grow"><div class="clock" id="dClock"></div>
     <div class="muted">${isToday ? 'יום האירוח · הגעה ' + esc(S.event.arrival) : 'תצוגה מקדימה (היום זה לא יום האירוח)'}</div></div>
+    <button class="btn ghost" data-act="dayofEvening">📋 דף הערב</button>
     <button class="btn ghost" data-act="closeDayof">✕ סגור</button></div>
     <div class="seg">${['הכול', 'איתי', 'ילדים'].map(w => `<button class="btn small ${who === w ? '' : 'ghost'}" data-act="who" data-v="${w}">${w}</button>`).join('')}</div>`;
 
@@ -983,6 +1260,59 @@ const actions = {
   },
   delJournal: el => { if (!confirm('למחוק את ההערה?')) return; change(s => { s.journal = (s.journal || []).filter(x => x.id !== el.dataset.id); }, 'יומן: מחיקה'); render(); },
 
+  // דף הערב
+  printEvening: () => window.print(),
+  dayofEvening: () => { closeDayOf(); tab = 'more'; sub.more = 'evening'; render(); window.scrollTo(0, 0); },
+  plating: el => { sub.sheet = { type: 'plating', id: el.dataset.id }; renderSheet(); },
+  viewPhoto: el => showPhoto(el.dataset.path),
+  delPhoto: el => {
+    if (!confirm('למחוק את התמונה?')) return;
+    const d = S.dishes.find(x => x.id === el.dataset.dish); const p = (d.photos || []).find(x => x.id === el.dataset.id); if (!p) return;
+    change(s => { const x = s.dishes.find(q => q.id === d.id); x.photos = (x.photos || []).filter(q => q.id !== p.id); }, 'מחיקת תמונה');
+    deletePhotoFile(p.path);
+  },
+  editStage: el => { sub.sheet = { type: 'stage', id: el.dataset.id }; renderSheet(); },
+  saveStage: el => {
+    const id = el.dataset.id || uid('st'); const title = val('st-title').trim(); if (!title) return toast('צריך שם לשלב');
+    const [h, m] = (val('st-time') || S.event.arrival || '19:00').split(':').map(Number);
+    const data = { title, t: h * 60 + m - arrivalMin(), note: val('st-note').trim(), cat: val('st-cat') || '',
+      dishes: [...document.querySelectorAll('#st-dishes .chip.on')].map(b => b.dataset.v) };
+    change(s => {
+      if (!s.evening) s.evening = { stages: [] };
+      let x = s.evening.stages.find(q => q.id === id); if (!x) { x = { id }; s.evening.stages.push(x); }
+      Object.assign(x, data);
+    }, 'דף הערב: ' + title);
+    closeSheet(); render();
+  },
+  delStage: el => { if (!confirm('למחוק את השלב? המנות עצמן לא יימחקו.')) return; change(s => { s.evening.stages = s.evening.stages.filter(x => x.id !== el.dataset.id); }, 'דף הערב: מחיקת שלב'); closeSheet(); render(); },
+
+  // כלי אוכל
+  toggleTw: el => change(s => {
+    const i = (s.tableware || []).find(x => x.id === el.dataset.id); if (!i) return;
+    i.owned = twState(i) === 'have' ? 0 : (Number(i.need) || 1);
+  }, 'כלי אוכל'),
+  addTw: el => {
+    const cat = twCats()[Number(el.dataset.ci)]; const input = document.getElementById('tw-new-' + el.dataset.ci);
+    const name = input.value.trim(); if (!name) return;
+    change(s => { if (!s.tableware) s.tableware = []; s.tableware.push({ id: uid('tw'), cat, name, need: null, owned: null, note: '' }); }, 'כלי: ' + name);
+  },
+  editTw: el => { sub.sheet = { type: 'tw', id: el.dataset.id }; renderSheet(); },
+  saveTw: el => {
+    const name = val('tw-name').trim(); if (!name) return toast('צריך שם');
+    const num = v => (v === '' || v === undefined ? null : Math.max(0, Number(v) || 0));
+    const data = { name, cat: val('tw-cat'), need: num(val('tw-need')), owned: num(val('tw-owned')), note: val('tw-note').trim() };
+    change(s => { Object.assign(s.tableware.find(x => x.id === el.dataset.id), data); }, 'כלי: ' + name);
+    closeSheet(); render();
+  },
+  delTw: el => { if (!confirm('למחוק את הפריט?')) return; change(s => { s.tableware = s.tableware.filter(x => x.id !== el.dataset.id); }, 'מחיקת כלי'); closeSheet(); render(); },
+  copyTw: () => {
+    const text = twCats().map(c => {
+      const m = (S.tableware || []).filter(i => i.cat === c && twState(i) !== 'have');
+      return m.length ? `*${c}*\n` + m.map(i => '• ' + i.name + (i.need ? ` (${twState(i) === 'partial' ? 'חסרים ' + (i.need - i.owned) : i.need})` : '') + (twState(i) === 'unknown' ? ' – לבדוק' : '')).join('\n') : '';
+    }).filter(Boolean).join('\n\n');
+    copy('כלי אוכל שחסרים – ' + S.event.name + '\n\n' + (text || 'הכול יש ✓'));
+  },
+
   // עוד
   doc: el => { sub.sheet = { type: 'doc', id: el.dataset.id }; renderSheet(); },
   copyMsg: el => copy(fillTemplate(S.messages.find(m => m.id === el.dataset.id).text)),
@@ -1038,6 +1368,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'importFile') return importFile(el.files[0]);
+  if (el.id === 'photoFile') { const files = [...el.files]; el.value = ''; return addPhotos(files, el.dataset.dish); }
   const f = el.dataset.field; if (!f) return;
   const v = el.value;
   if (f === 'event') {
@@ -1045,6 +1376,8 @@ document.addEventListener('change', e => {
     const num = ['diners', 'helpers', 'stations', 'price', 'payers'].includes(k);
     change(s => { s.event[k] = num ? Number(v) : v; }, 'פרטי אירוע: ' + k);
   }
+  if (f === 'dishPlating') change(s => { s.dishes.find(d => d.id === el.dataset.id).plating = v; }, 'הסבר צלחת');
+  if (f === 'photoCap') change(s => { const p = (s.dishes.find(d => d.id === el.dataset.dish).photos || []).find(x => x.id === el.dataset.id); if (p) p.caption = v; }, 'כיתוב לתמונה');
   if (f === 'dishNote') change(s => { s.dishes.find(d => d.id === el.dataset.id).note = v; }, 'הערה למנה');
   if (f === 'actual') change(s => { s.budget.find(l => l.id === el.dataset.id).actual = v === '' ? null : Number(v); }, 'הוצאה בפועל');
   if (f === 'msg') change(s => { s.messages.find(m => m.id === el.dataset.id).text = v; }, 'תבנית הודעה');
@@ -1101,9 +1434,19 @@ function upgrade(s) {
     if (m2) m2.text = m2.text.replace('יין אדום, יין לבן, ערק, או בלי אלכוהול.', 'יין לבן, יין אדום, ערק, בירה, או שתייה קלה (אפשר כמה).');
     (s.guests || []).forEach(g => { if (!Array.isArray(g.drinks)) g.drinks = drinksOf(g); });
   }
-  s.rev = Math.max(from, 2);
-  return from < 2;
+  if (from < 3) {
+    // דף הערב וכלי אוכל: שדות חדשים. התוכן עצמו (שלבים, הסברי הגשה, רשימת כלים) נמצא בקובץ הנתונים הפרטי
+    if (!s.evening) s.evening = { stages: [] };
+    (s.dishes || []).forEach(d => {
+      if (d.plating === undefined) d.plating = '';
+      if (!Array.isArray(d.photos)) d.photos = [];
+    });
+    if (!Array.isArray(s.tableware)) s.tableware = [];
+  }
+  s.rev = Math.max(from, 3);
+  return from < 3;
 }
+
 
 async function init() {
   applyTheme();

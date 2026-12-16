@@ -318,3 +318,44 @@ h3.first { margin-top: 14px; }
 .dish-row .dot.warn { background: var(--turmeric); }
 .dish-row .dot.bad { background: var(--chili); }
 .dish-row .tag { flex: 0 0 auto; }
+
+/* ---------- דף הערב ---------- */
+.ev-stage { margin-bottom: 18px; }
+.ev-head { display: flex; align-items: center; gap: 10px; margin: 18px 2px 8px; }
+.ev-head h3 { margin: 0; }
+.ev-time { font-family: 'Rubik', 'Heebo', sans-serif; font-weight: 700; font-size: 15px; color: var(--on-brand); background: var(--beet); border-radius: 999px; padding: 4px 12px; direction: ltr; }
+.ev-note { background: var(--tint-turmeric); }
+.ev-steps .check { padding: 9px 2px; }
+.ev-steps .check .box { flex-basis: 26px; height: 26px; }
+.ev-dish { border-right: 5px solid var(--herb); }
+.ev-dish .tag { vertical-align: middle; }
+.ev-plating { margin-top: 6px; line-height: 1.6; white-space: pre-wrap; }
+.ev-tw { margin: 2px 4px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* תמונות של צלחות */
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-top: 10px; }
+.photo { margin: 0; border-radius: 14px; overflow: hidden; background: var(--tint-beet); cursor: zoom-in; position: relative; aspect-ratio: 4 / 3; }
+.photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.photo img:not([src]) { visibility: hidden; }
+.photo.missing::after { content: 'התמונה לא נטענה'; position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--muted); }
+.photo figcaption { position: absolute; bottom: 0; left: 0; right: 0; padding: 4px 8px; font-size: 12px; color: #fff; background: linear-gradient(0deg, rgba(0,0,0,.6), transparent); }
+.photos.edit { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); margin-bottom: 12px; }
+.photo-edit { display: flex; flex-direction: column; gap: 6px; }
+.photo-edit input { min-height: 40px; padding: 6px 10px; font-size: 14px; }
+.photo-view { position: fixed; inset: 0; z-index: 70; background: rgba(15, 8, 14, .92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; cursor: zoom-out; }
+.photo-view img { max-width: 100%; max-height: 85vh; border-radius: 12px; }
+.photo-view .muted { color: #ddd; }
+
+/* הדפסה של דף הערב (וכל מסך אחר): בלי תפריטים וכפתורים */
+@media print {
+  .topbar, .tabs, .toast, .sheet, .no-print, .btn, .seg, .photo-view { display: none !important; }
+  body { background: #fff; color: #000; padding: 0; font-size: 13px; }
+  #view { padding: 0 !important; max-width: none !important; }
+  .card { box-shadow: none; border: 1px solid #ddd; break-inside: avoid; }
+  .ev-time { color: #fff; background: #8e2c6b; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ev-stage { break-inside: auto; }
+  .ev-head { break-after: avoid; }
+  .photos { grid-template-columns: repeat(3, 1fr); }
+  .photo { aspect-ratio: auto; max-height: 200px; }
+  .check .box { border-color: #999; }
+}
