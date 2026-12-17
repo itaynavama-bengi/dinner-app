@@ -93,12 +93,12 @@ function saveCache() {
 /* כל שינוי באפליקציה עובר דרך הפונקציה הזו.
    fn = פעולה שמשנה את הנתונים. note = תיאור קצר לשמירה בהיסטוריה.
    השינוי נשמר מיד בטלפון, ואחרי שנייה וחצי נשלח ל-GitHub. */
-function change(fn, note) {
+function change(fn, note, quiet) {
   fn(S);
   pending.push(fn);
   if (note) changeNotes.push(note);
   saveCache();
-  render();
+  if (!quiet) render(); // quiet = בלי לבנות את המסך מחדש (כדי לא לאבד את השדה שמקלידים בו)
   scheduleSync();
 }
 
@@ -798,7 +798,7 @@ function viewEvening() {
     if (tw.length) {
       html += `<div class="ev-tw"><span class="muted">כלים לשלב הזה:</span> ${tw.map(i => {
         const [cls] = TW_STATE[twState(i)];
-        return `<span class="tag ${cls}">${esc(i.name)}${i.need ? ' ×' + i.need : ''}</span>`;
+        return `<span class="tag ${cls}">${esc(i.name)}${twNeed(i) ? ' ×' + twNeed(i) : ''}</span>`;
       }).join(' ')}</div>`;
     }
     html += `</section>`;
@@ -948,23 +948,43 @@ function showPhoto(path) {
 }
 
 // ---------- כלי אוכל: מה יש ומה חסר ----------
-/* כל פריט: name, cat (קבוצה), need (כמה צריך, לא חובה), owned (כמה יש לי, ריק = עוד לא בדקתי), note */
+/* כל פריט: name, cat (קבוצה), need, per, owned (כמה יש לי, ריק = עוד לא בדקתי), note
+   per: '' = need הוא המספר הכולל; 'guest' = need לכל סועד; 'station' = need לכל תחנה.
+   כך כשמשנים בהגדרות את מספר הסועדים או התחנות, הכמויות מתעדכנות לבד. */
 const TW_CATS = ['פתיחה', 'ראשונות', 'עיקריות', 'קינוח ותה', 'כוסות', 'סכו"ם', 'מטבח ואפייה', 'שונות'];
 const TW_STATE = { have: ['ok', 'יש'], partial: ['warn', 'חסר חלק'], missing: ['bad', 'אין'], unknown: ['', 'לא בדקתי'] };
 function twCats() {
   const extra = (S.tableware || []).map(i => i.cat).filter(c => c && !TW_CATS.includes(c));
   return [...TW_CATS, ...new Set(extra)];
 }
+const TW_PER = { '': 'מספר קבוע', guest: 'לכל סועד', station: 'לכל תחנה' };
+function twNeed(i) {
+  const n = Number(i.need) || 0;
+  if (!n) return 0;
+  if (i.per === 'guest') return n * (Number(S.event.diners) || 0);
+  if (i.per === 'station') return n * (Number(S.event.stations) || 0);
+  return n;
+}
+function twNeedText(i) {
+  const need = twNeed(i);
+  if (!need) return 'כמה צריך? (ב-✎)';
+  if (i.per === 'guest') return `צריך ${need}` + (Number(i.need) > 1 ? ` (${i.need} לכל סועד)` : ' (אחד לכל סועד)');
+  if (i.per === 'station') return `צריך ${need}` + (Number(i.need) > 1 ? ` (${i.need} לכל תחנה)` : ' (אחד לכל תחנה)');
+  return `צריך ${need}`;
+}
+function twUnknown(i) { return i.owned === null || i.owned === undefined || i.owned === ''; }
+function twMissing(i) { return twUnknown(i) ? null : Math.max(0, twNeed(i) - (Number(i.owned) || 0)); }
 function twState(i) {
-  if (i.owned === null || i.owned === undefined || i.owned === '') return 'unknown';
-  const own = Number(i.owned) || 0, need = Number(i.need) || 0;
+  if (twUnknown(i)) return 'unknown';
+  const own = Number(i.owned) || 0, need = twNeed(i);
   if (need) return own >= need ? 'have' : own > 0 ? 'partial' : 'missing';
   return own > 0 ? 'have' : 'missing';
 }
 function twCount() {
   const list = S.tableware || [];
   const by = k => list.filter(i => twState(i) === k).length;
-  return { all: list.length, have: by('have'), missing: by('missing') + by('partial'), unknown: by('unknown') };
+  const units = list.reduce((a, i) => a + (twMissing(i) || 0), 0);
+  return { all: list.length, have: by('have'), missing: by('missing') + by('partial'), unknown: by('unknown'), units };
 }
 
 function viewTableware() {
@@ -979,7 +999,7 @@ function viewTableware() {
   </div>
   <div class="seg"><button class="btn small ${onlyMissing ? 'ghost' : ''}" data-act="sub" data-k="tw" data-v="all">הכול</button>
   <button class="btn small ${onlyMissing ? '' : 'ghost'}" data-act="sub" data-k="tw" data-v="missing">רק מה שחסר או לא נבדק</button></div>
-  <div class="card muted">לחיצה על פריט מסמנת "יש" או "אין". ב-✎ אפשר לרשום כמה צריך וכמה יש לך.</div>`;
+  <div class="card muted">ליד כל פריט רשום כמה צריך. בתיבה "יש לי" כותבים כמה יש לך, והאפליקציה מחשבת כמה חסר. הכמויות "לכל סועד" ו"לכל תחנה" מחושבות לפי ${esc(S.event.diners)} סועדים ו-${esc(S.event.stations)} תחנות שבהגדרות. ב-✎ משנים שם, כמות או הערה.${n.units ? `<div style="margin-top:6px"><b>סה"כ חסרות ${n.units} יחידות.</b></div>` : ''}</div>`;
   twCats().forEach((cat, ci) => {
     const all = list.filter(i => i.cat === cat);
     const items = onlyMissing ? all.filter(i => twState(i) !== 'have') : all;
@@ -987,11 +1007,12 @@ function viewTableware() {
     if (!items.length) html += `<div class="muted" style="padding:6px">${all.length ? 'הכול יש ✓' : 'עוד אין פריטים'}</div>`;
     items.forEach(i => {
       const stt = twState(i), [cls, label] = TW_STATE[stt];
-      const qty = i.need ? (i.owned === null || i.owned === undefined || i.owned === '' ? `צריך ${i.need}` : `יש ${i.owned} מתוך ${i.need}`) : '';
-      const tagText = stt === 'partial' ? `חסרים ${i.need - i.owned}` : label;
-      html += `<div class="check ${stt === 'have' ? 'on' : ''}" data-act="toggleTw" data-id="${i.id}"><div class="box">${stt === 'have' ? '✓' : ''}</div>
-        <div class="label">${esc(i.name)}${qty || i.note ? `<div class="meta">${esc(qty)}${qty && i.note ? ' · ' : ''}${esc(i.note || '')}</div>` : ''}</div>
-        <span class="tag ${cls}">${esc(tagText)}</span>
+      const miss = twMissing(i);
+      const tagText = stt === 'partial' || (stt === 'missing' && miss) ? `חסרים ${miss}` : label;
+      html += `<div class="check tw-row ${stt === 'have' ? 'on' : ''}"><button class="box" data-act="toggleTw" data-id="${i.id}" aria-label="סמן שיש הכול">${stt === 'have' ? '✓' : ''}</button>
+        <div class="label">${esc(i.name)}<div class="meta">${esc(twNeedText(i))}${i.note ? ' · ' + esc(i.note) : ''}</div>
+          <span class="tag ${cls}">${esc(tagText)}</span></div>
+        <label class="tw-own"><span>יש לי</span><input type="number" min="0" inputmode="numeric" data-field="twOwned" data-id="${i.id}" value="${twUnknown(i) ? '' : esc(i.owned)}" placeholder="?"></label>
         <button class="btn ghost small" data-act="editTw" data-id="${i.id}">✎</button></div>`;
     });
     html += `<div class="row" style="margin-top:8px"><input type="text" id="tw-new-${ci}" placeholder="פריט חדש…"><button class="btn small" data-act="addTw" data-ci="${ci}">הוסף</button></div></div>`;
@@ -1000,14 +1021,37 @@ function viewTableware() {
   return html;
 }
 
+/* אחרי הקלדה בתיבה "יש לי": מעדכנים רק את השורה הזו, ואת שאר המסך כשיוצאים מהרשימה */
+function twRefreshRow(input) {
+  const i = (S.tableware || []).find(x => x.id === input.dataset.id), row = input.closest('.tw-row');
+  if (!i || !row) return;
+  const stt = twState(i), [cls, label] = TW_STATE[stt], miss = twMissing(i);
+  row.classList.toggle('on', stt === 'have');
+  row.querySelector('.box').textContent = stt === 'have' ? '✓' : '';
+  const tag = row.querySelector('.tag');
+  tag.className = 'tag ' + cls;
+  tag.textContent = stt === 'partial' || (stt === 'missing' && miss) ? `חסרים ${miss}` : label;
+  twDirty = true;
+}
+let twDirty = false;
+document.addEventListener('focusout', e => {
+  if (e.target.dataset && e.target.dataset.field === 'twOwned')
+    setTimeout(() => {
+      const a = document.activeElement;
+      if (twDirty && !(a && a.dataset && a.dataset.field === 'twOwned')) { twDirty = false; render(); }
+    }, 50);
+});
+
 function sheetTw(id) {
   const i = (S.tableware || []).find(x => x.id === id);
   if (!i) return '';
   return `<h2>עריכת כלי</h2>
   <label class="field"><span>שם</span><input type="text" id="tw-name" value="${esc(i.name)}"></label>
   <label class="field"><span>קבוצה</span><select id="tw-cat">${twCats().map(c => `<option ${i.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-  <div class="row"><label class="field grow"><span>כמה צריך (לא חובה)</span><input type="number" min="0" id="tw-need" value="${i.need ?? ''}"></label>
-  <label class="field grow"><span>כמה יש לי (ריק = לא בדקתי)</span><input type="number" min="0" id="tw-owned" value="${i.owned ?? ''}"></label></div>
+  <div class="row"><label class="field grow"><span>כמה צריך</span><input type="number" min="0" id="tw-need" value="${i.need ?? ''}"></label>
+  <label class="field grow"><span>איך לחשב</span><select id="tw-per">${Object.entries(TW_PER).map(([k, v]) => `<option value="${k}" ${(i.per || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+  <div class="muted" style="margin:-4px 0 10px">"לכל סועד" מכפיל ב-${esc(S.event.diners)} סועדים, "לכל תחנה" מכפיל ב-${esc(S.event.stations)} תחנות.</div>
+  <label class="field"><span>כמה יש לי (ריק = לא בדקתי)</span><input type="number" min="0" id="tw-owned" value="${i.owned ?? ''}"></label>
   <label class="field"><span>הערה (איפה זה, ממי לשאול, מה לקנות…)</span><input type="text" id="tw-note" value="${esc(i.note || '')}"></label>
   <button class="btn block" data-act="saveTw" data-id="${i.id}">שמור</button>
   <div style="margin-top:16px"><button class="btn danger small" data-act="delTw" data-id="${i.id}">מחק פריט</button></div>`;
@@ -1289,18 +1333,18 @@ const actions = {
   // כלי אוכל
   toggleTw: el => change(s => {
     const i = (s.tableware || []).find(x => x.id === el.dataset.id); if (!i) return;
-    i.owned = twState(i) === 'have' ? 0 : (Number(i.need) || 1);
+    i.owned = twState(i) === 'have' ? 0 : (twNeed(i) || 1);
   }, 'כלי אוכל'),
   addTw: el => {
     const cat = twCats()[Number(el.dataset.ci)]; const input = document.getElementById('tw-new-' + el.dataset.ci);
     const name = input.value.trim(); if (!name) return;
-    change(s => { if (!s.tableware) s.tableware = []; s.tableware.push({ id: uid('tw'), cat, name, need: null, owned: null, note: '' }); }, 'כלי: ' + name);
+    change(s => { if (!s.tableware) s.tableware = []; s.tableware.push({ id: uid('tw'), cat, name, need: null, per: '', owned: null, note: '' }); }, 'כלי: ' + name);
   },
   editTw: el => { sub.sheet = { type: 'tw', id: el.dataset.id }; renderSheet(); },
   saveTw: el => {
     const name = val('tw-name').trim(); if (!name) return toast('צריך שם');
     const num = v => (v === '' || v === undefined ? null : Math.max(0, Number(v) || 0));
-    const data = { name, cat: val('tw-cat'), need: num(val('tw-need')), owned: num(val('tw-owned')), note: val('tw-note').trim() };
+    const data = { name, cat: val('tw-cat'), need: num(val('tw-need')), per: val('tw-per') || '', owned: num(val('tw-owned')), note: val('tw-note').trim() };
     change(s => { Object.assign(s.tableware.find(x => x.id === el.dataset.id), data); }, 'כלי: ' + name);
     closeSheet(); render();
   },
@@ -1308,7 +1352,7 @@ const actions = {
   copyTw: () => {
     const text = twCats().map(c => {
       const m = (S.tableware || []).filter(i => i.cat === c && twState(i) !== 'have');
-      return m.length ? `*${c}*\n` + m.map(i => '• ' + i.name + (i.need ? ` (${twState(i) === 'partial' ? 'חסרים ' + (i.need - i.owned) : i.need})` : '') + (twState(i) === 'unknown' ? ' – לבדוק' : '')).join('\n') : '';
+      return m.length ? `*${c}*\n` + m.map(i => '• ' + i.name + (twNeed(i) ? ` (${twUnknown(i) ? 'צריך ' + twNeed(i) : 'חסרים ' + twMissing(i)})` : '') + (twUnknown(i) ? ' – לבדוק' : '')).join('\n') : '';
     }).filter(Boolean).join('\n\n');
     copy('כלי אוכל שחסרים – ' + S.event.name + '\n\n' + (text || 'הכול יש ✓'));
   },
@@ -1382,6 +1426,11 @@ document.addEventListener('change', e => {
   if (f === 'actual') change(s => { s.budget.find(l => l.id === el.dataset.id).actual = v === '' ? null : Number(v); }, 'הוצאה בפועל');
   if (f === 'msg') change(s => { s.messages.find(m => m.id === el.dataset.id).text = v; }, 'תבנית הודעה');
   if (f === 'feedback') change(s => { s.feedback[el.dataset.k] = v; }, 'משוב');
+  if (f === 'twOwned') {
+    const id = el.dataset.id, owned = v === '' ? null : Math.max(0, Math.floor(Number(v) || 0));
+    change(s => { const i = (s.tableware || []).find(x => x.id === id); if (i) i.owned = owned; }, 'כלי אוכל: כמה יש', true);
+    twRefreshRow(el);
+  }
 });
 
 function importFile(file) {
