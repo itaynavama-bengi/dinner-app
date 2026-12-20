@@ -978,12 +978,12 @@ const VAT = 0.18;
 function twRent(i) { return i.rent && Number(i.rent.qty) > 0 ? i.rent : null; }
 function twRentText(i) {
   const r = twRent(i); if (!r) return '';
-  return `בהצעת ${r.from || 'השכרה'}: ${r.qty} × ${r.price} ₪ (לפני מע"מ)`;
+  return `${r.from || 'הצעת השכרה'}: ${r.qty} × ${r.price} ₪ לפני מע"מ`;
 }
 function twCoveredByRent(i) { const r = twRent(i); return !!r && Number(r.qty) >= (twMissing(i) ?? twNeed(i)); }
 function twRentTotals() {
   const by = {};
-  (S.tableware || []).forEach(i => { const r = twRent(i); if (!r) return; const k = r.from || 'השכרה'; by[k] = (by[k] || 0) + Number(r.qty) * (Number(r.price) || 0); });
+  (S.tableware || []).forEach(i => { const r = twRent(i); if (!r) return; const k = r.from || 'הצעת השכרה'; by[k] = (by[k] || 0) + Number(r.qty) * (Number(r.price) || 0); });
   return Object.entries(by).map(([from, net]) => ({ from, net, gross: Math.round(net * (1 + VAT) * 100) / 100 }));
 }
 function twUnknown(i) { return i.owned === null || i.owned === undefined || i.owned === ''; }
@@ -1014,9 +1014,12 @@ function viewTableware() {
   <div class="seg"><button class="btn small ${onlyMissing ? 'ghost' : ''}" data-act="sub" data-k="tw" data-v="all">הכול</button>
   <button class="btn small ${onlyMissing ? '' : 'ghost'}" data-act="sub" data-k="tw" data-v="missing">רק מה שחסר או לא נבדק</button></div>
   <div class="card muted">ליד כל פריט רשום כמה צריך. בתיבה "יש לי" כותבים כמה יש לך, והאפליקציה מחשבת כמה חסר. הכמויות "לכל סועד" ו"לכל תחנה" מחושבות לפי ${esc(S.event.diners)} סועדים ו-${esc(S.event.stations)} תחנות שבהגדרות. ב-✎ משנים שם, כמות או הערה.${n.units ? `<div style="margin-top:6px"><b>סה"כ חסרות ${n.units} יחידות.</b></div>` : ''}</div>`;
-  twRentTotals().forEach(t => {
-    html += `<div class="card"><b>הצעת מחיר מ${esc(t.from)}:</b> ${t.net.toLocaleString('he-IL')} ₪ לפני מע"מ, <b>${t.gross.toLocaleString('he-IL')} ₪</b> כולל מע"מ. עוד לא הוזמן.</div>`;
-  });
+  const rt = twRentTotals();
+  if (rt.length) {
+    const f = n => n.toLocaleString('he-IL', { maximumFractionDigits: 2 });
+    html += `<div class="card">${rt.map(t => `<b>${esc(t.from)}:</b> ${f(t.net)} ₪ לפני מע"מ, ${f(t.gross)} ₪ כולל מע"מ`).join('<br>')}
+      ${rt.length > 1 ? `<br><b>סה"כ השכרה: ${f(rt.reduce((a, t) => a + t.gross, 0))} ₪ כולל מע"מ</b>` : ''}<br><span class="muted">עוד לא הוזמן.</span></div>`;
+  }
   const open = list.filter(i => twState(i) !== 'have' && !twCoveredByRent(i));
   if (list.some(twRent)) html += `<div class="card"><b>חסר ולא נמצא בהצעה (${open.length}):</b> ${open.length ? open.map(i => esc(i.name) + (twNeed(i) ? ` (${twMissing(i) ?? twNeed(i)})` : '')).join(' · ') : 'הכול מכוסה ✓'}</div>`;
   twCats().forEach((cat, ci) => {
