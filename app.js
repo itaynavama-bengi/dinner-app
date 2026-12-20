@@ -972,6 +972,20 @@ function twNeedText(i) {
   if (i.per === 'station') return `צריך ${need}` + (Number(i.need) > 1 ? ` (${i.need} לכל תחנה)` : ' (אחד לכל תחנה)');
   return `צריך ${need}`;
 }
+/* rent = הצעת מחיר להשכרה לפריט: { from: שם הספק, qty: כמה בהצעה, price: מחיר ליחידה לפני מע"מ }.
+   הצעה היא לא הזמנה: היא לא משנה את "יש לי", רק מראה מה מכוסה בהצעה ובכמה. */
+const VAT = 0.18;
+function twRent(i) { return i.rent && Number(i.rent.qty) > 0 ? i.rent : null; }
+function twRentText(i) {
+  const r = twRent(i); if (!r) return '';
+  return `בהצעת ${r.from || 'השכרה'}: ${r.qty} × ${r.price} ₪ (לפני מע"מ)`;
+}
+function twCoveredByRent(i) { const r = twRent(i); return !!r && Number(r.qty) >= (twMissing(i) ?? twNeed(i)); }
+function twRentTotals() {
+  const by = {};
+  (S.tableware || []).forEach(i => { const r = twRent(i); if (!r) return; const k = r.from || 'השכרה'; by[k] = (by[k] || 0) + Number(r.qty) * (Number(r.price) || 0); });
+  return Object.entries(by).map(([from, net]) => ({ from, net, gross: Math.round(net * (1 + VAT) * 100) / 100 }));
+}
 function twUnknown(i) { return i.owned === null || i.owned === undefined || i.owned === ''; }
 function twMissing(i) { return twUnknown(i) ? null : Math.max(0, twNeed(i) - (Number(i.owned) || 0)); }
 function twState(i) {
@@ -1000,6 +1014,11 @@ function viewTableware() {
   <div class="seg"><button class="btn small ${onlyMissing ? 'ghost' : ''}" data-act="sub" data-k="tw" data-v="all">הכול</button>
   <button class="btn small ${onlyMissing ? '' : 'ghost'}" data-act="sub" data-k="tw" data-v="missing">רק מה שחסר או לא נבדק</button></div>
   <div class="card muted">ליד כל פריט רשום כמה צריך. בתיבה "יש לי" כותבים כמה יש לך, והאפליקציה מחשבת כמה חסר. הכמויות "לכל סועד" ו"לכל תחנה" מחושבות לפי ${esc(S.event.diners)} סועדים ו-${esc(S.event.stations)} תחנות שבהגדרות. ב-✎ משנים שם, כמות או הערה.${n.units ? `<div style="margin-top:6px"><b>סה"כ חסרות ${n.units} יחידות.</b></div>` : ''}</div>`;
+  twRentTotals().forEach(t => {
+    html += `<div class="card"><b>הצעת מחיר מ${esc(t.from)}:</b> ${t.net.toLocaleString('he-IL')} ₪ לפני מע"מ, <b>${t.gross.toLocaleString('he-IL')} ₪</b> כולל מע"מ. עוד לא הוזמן.</div>`;
+  });
+  const open = list.filter(i => twState(i) !== 'have' && !twCoveredByRent(i));
+  if (list.some(twRent)) html += `<div class="card"><b>חסר ולא נמצא בהצעה (${open.length}):</b> ${open.length ? open.map(i => esc(i.name) + (twNeed(i) ? ` (${twMissing(i) ?? twNeed(i)})` : '')).join(' · ') : 'הכול מכוסה ✓'}</div>`;
   twCats().forEach((cat, ci) => {
     const all = list.filter(i => i.cat === cat);
     const items = onlyMissing ? all.filter(i => twState(i) !== 'have') : all;
@@ -1008,10 +1027,12 @@ function viewTableware() {
     items.forEach(i => {
       const stt = twState(i), [cls, label] = TW_STATE[stt];
       const miss = twMissing(i);
-      const tagText = stt === 'partial' || (stt === 'missing' && miss) ? `חסרים ${miss}` : label;
+      const inRent = stt !== 'have' && twCoveredByRent(i);
+      const tagText = inRent ? 'בהצעה' : stt === 'partial' || (stt === 'missing' && miss) ? `חסרים ${miss}` : label;
+      const tagCls = inRent ? 'warn' : cls;
       html += `<div class="check tw-row ${stt === 'have' ? 'on' : ''}"><button class="box" data-act="toggleTw" data-id="${i.id}" aria-label="סמן שיש הכול">${stt === 'have' ? '✓' : ''}</button>
-        <div class="label">${esc(i.name)}<div class="meta">${esc(twNeedText(i))}${i.note ? ' · ' + esc(i.note) : ''}</div>
-          <span class="tag ${cls}">${esc(tagText)}</span></div>
+        <div class="label">${esc(i.name)}<div class="meta">${esc(twNeedText(i))}${twRent(i) ? ' · ' + esc(twRentText(i)) : ''}${i.note ? ' · ' + esc(i.note) : ''}</div>
+          <span class="tag ${tagCls}">${esc(tagText)}</span></div>
         <label class="tw-own"><span>יש לי</span><input type="number" min="0" inputmode="numeric" data-field="twOwned" data-id="${i.id}" value="${twUnknown(i) ? '' : esc(i.owned)}" placeholder="?"></label>
         <button class="btn ghost small" data-act="editTw" data-id="${i.id}">✎</button></div>`;
     });
@@ -1029,8 +1050,9 @@ function twRefreshRow(input) {
   row.classList.toggle('on', stt === 'have');
   row.querySelector('.box').textContent = stt === 'have' ? '✓' : '';
   const tag = row.querySelector('.tag');
-  tag.className = 'tag ' + cls;
-  tag.textContent = stt === 'partial' || (stt === 'missing' && miss) ? `חסרים ${miss}` : label;
+  const inRent = stt !== 'have' && twCoveredByRent(i);
+  tag.className = 'tag ' + (inRent ? 'warn' : cls);
+  tag.textContent = inRent ? 'בהצעה' : stt === 'partial' || (stt === 'missing' && miss) ? `חסרים ${miss}` : label;
   twDirty = true;
 }
 let twDirty = false;
@@ -1053,6 +1075,9 @@ function sheetTw(id) {
   <div class="muted" style="margin:-4px 0 10px">"לכל סועד" מכפיל ב-${esc(S.event.diners)} סועדים, "לכל תחנה" מכפיל ב-${esc(S.event.stations)} תחנות.</div>
   <label class="field"><span>כמה יש לי (ריק = לא בדקתי)</span><input type="number" min="0" id="tw-owned" value="${i.owned ?? ''}"></label>
   <label class="field"><span>הערה (איפה זה, ממי לשאול, מה לקנות…)</span><input type="text" id="tw-note" value="${esc(i.note || '')}"></label>
+  <div class="row"><label class="field grow"><span>הצעת השכרה: ממי</span><input type="text" id="tw-rfrom" value="${esc((i.rent && i.rent.from) || '')}"></label>
+  <label class="field grow"><span>כמה בהצעה</span><input type="number" min="0" id="tw-rqty" value="${i.rent ? esc(i.rent.qty ?? '') : ''}"></label>
+  <label class="field grow"><span>₪ ליחידה לפני מע"מ</span><input type="number" min="0" step="0.5" id="tw-rprice" value="${i.rent ? esc(i.rent.price ?? '') : ''}"></label></div>
   <button class="btn block" data-act="saveTw" data-id="${i.id}">שמור</button>
   <div style="margin-top:16px"><button class="btn danger small" data-act="delTw" data-id="${i.id}">מחק פריט</button></div>`;
 }
@@ -1344,7 +1369,9 @@ const actions = {
   saveTw: el => {
     const name = val('tw-name').trim(); if (!name) return toast('צריך שם');
     const num = v => (v === '' || v === undefined ? null : Math.max(0, Number(v) || 0));
-    const data = { name, cat: val('tw-cat'), need: num(val('tw-need')), per: val('tw-per') || '', owned: num(val('tw-owned')), note: val('tw-note').trim() };
+    const rq = num(val('tw-rqty'));
+    const rent = rq ? { from: val('tw-rfrom').trim(), qty: rq, price: Math.max(0, Number(val('tw-rprice')) || 0) } : null;
+    const data = { name, cat: val('tw-cat'), need: num(val('tw-need')), per: val('tw-per') || '', owned: num(val('tw-owned')), note: val('tw-note').trim(), rent };
     change(s => { Object.assign(s.tableware.find(x => x.id === el.dataset.id), data); }, 'כלי: ' + name);
     closeSheet(); render();
   },
