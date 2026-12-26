@@ -455,15 +455,22 @@ function viewPrep() {
 
   if (mode === 'ahead') {
     if (!S.event.date) html += `<div class="card muted">💡 התאריך עוד לא נקבע, ולכן מוצג רק "כמה ימים לפני". אחרי שתקבע תאריך יופיעו תאריכים אמיתיים.</div>`;
+    // כפתור להסתרת משימות שכבר הושלמו (הבחירה נשמרת בדפדפן, גם אחרי רענון)
+    const hideDone = lsGet('dinner.prepHideDone', true);
+    const doneCount = S.prepTasks.filter(t => t.done).length;
+    html += `<button class="btn ghost small" data-act="togglePrepDone" style="margin-bottom:10px">${hideDone ? `👁️ הצג משימות שהושלמו (${doneCount})` : '🙈 הסתר משימות שהושלמו'}</button>`;
     const groups = {};
     S.prepTasks.forEach(t => (groups[t.days] = groups[t.days] || []).push(t));
     Object.keys(groups).map(Number).sort((a, b) => b - a).forEach(days => {
       const due = S.event.date ? addDays(eventDate(), -days) : null;
       const list = groups[days];
+      const shown = hideDone ? list.filter(t => !t.done) : list;   // מה שמוצג בפועל
+      if (!shown.length) return;                                     // קבוצה שכולה הושלמה – לא מציגים אותה
       html += `<h3>${esc(daysLabel(days))}${due ? ' · ' + fmtDate(due) : ''} <span class="muted">(${list.filter(t => t.done).length}/${list.length})</span></h3><div class="card">`;
-      list.forEach(t => (html += taskRow(t)));
+      shown.forEach(t => (html += taskRow(t)));
       html += `</div>`;
     });
+    if (hideDone && doneCount === S.prepTasks.length && doneCount) html += `<div class="card muted">🎉 כל המשימות הושלמו!</div>`;
     html += `<button class="btn ghost block" data-act="editTask" data-id="">+ משימה חדשה</button>`;
   } else {
     html += `<div class="card muted">השעות מחושבות לפי הגעה ב-${esc(S.event.arrival)}. שינוי שעת ההגעה בהגדרות מזיז את כל הלו"ז.</div>`;
@@ -1248,6 +1255,7 @@ const actions = {
   tab: el => { tab = el.dataset.to; closeSheet(); render(); window.scrollTo(0, 0); },
   goto: el => { tab = 'more'; sub.more = el.dataset.to; render(); },
   sub: el => { sub[el.dataset.k] = el.dataset.v; render(); window.scrollTo(0, 0); },
+  togglePrepDone: () => { lsSet('dinner.prepHideDone', !lsGet('dinner.prepHideDone', true)); render(); },
   shopMissing: () => { tab = 'shop'; sub.shop = 'missing'; render(); },
   dayof: () => openDayOf(),
   closeDayof: () => closeDayOf(),
