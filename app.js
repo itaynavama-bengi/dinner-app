@@ -653,14 +653,52 @@ function viewJournal() {
   return html;
 }
 
+/* קבלות: כל שורה מקבלה (תאריך, חנות, מה נקנה, סעיף, סכום) נשמרת ב-data.json תחת receipts.
+   "בפועל" של סעיף = סכום הקבלות שלו. סעיף בלי קבלות נשאר עם הסכום שהוקלד בו ידנית. */
+const receiptsOf = id => (S.receipts || []).filter(r => r.line === id);
+function lineActual(l) {
+  const rs = receiptsOf(l.id);
+  if (rs.length) return rs.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  return l.actual === null || l.actual === '' || l.actual === undefined ? null : Number(l.actual);
+}
+function viewReceipts(income, f) {
+  const all = (S.budget || []).reduce((s, l) => s + (lineActual(l) || 0), 0);
+  const list = [...(S.receipts || [])].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const rTotal = list.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const lineName = id => { const l = S.budget.find(x => x.id === id); return l ? l.title.split(/[:(–]/)[0].trim() : '—'; };
+  const day = d => d ? d.split('-').reverse().slice(0, 2).map(Number).join('.') : '';
+  const short = t => t.length > 34 ? t.slice(0, 33) + '…' : t;
+  let html = `<h3>🧾 קבלות</h3>
+  <div class="card"><div class="row" style="justify-content:space-between"><span>הוצא עד עכשיו (ארוחה + ציוד)</span><b class="money">${f(all)} ₪</b></div>
+    <div class="row" style="justify-content:space-between"><span>הכנסה צפויה</span><b class="money">${f(income)} ₪</b></div>
+    <div class="row" style="justify-content:space-between"><span><b>נשאר</b></span><b class="money">${f(income - all)} ₪</b></div></div>
+  <div class="card">`;
+  if (list.length) {
+    html += `<table class="table-simple"><tr><th>תאריך</th><th>מה ואיפה</th><th>סעיף</th><th>₪</th><th></th></tr>`;
+    list.forEach(r => { html += `<tr><td>${esc(day(r.date))}</td><td>${esc(r.what || '')}${r.store ? `<div class="muted">${esc(r.store)}</div>` : ''}</td>
+      <td class="muted">${esc(lineName(r.line))}</td><td class="money">${f(Number(r.amount) || 0)}</td>
+      <td><button class="btn ghost small" data-act="delReceipt" data-id="${r.id}">🗑️</button></td></tr>`; });
+    html += `<tr class="total"><td colspan="3"><b>סה"כ קבלות (${list.length})</b></td><td class="money"><b>${f(rTotal)}</b></td><td></td></tr></table>`;
+  } else html += `<div class="muted">עוד אין קבלות. צלם קבלה ושלח ל-Claude, או הוסף כאן.</div>`;
+  const today = new Date().toISOString().slice(0, 10);
+  html += `<div style="margin-top:10px">
+    <div class="row"><label class="field grow"><span>תאריך</span><input type="date" id="r-date" value="${today}"></label>
+      <label class="field grow"><span>סכום (₪)</span><input type="number" id="r-amount" step="0.01" inputmode="decimal"></label></div>
+    <div class="row"><label class="field grow"><span>מה נקנה</span><input type="text" id="r-what" placeholder="למשל: אונטריב"></label>
+      <label class="field grow"><span>חנות</span><input type="text" id="r-store" placeholder="לא חובה"></label></div>
+    <label class="field"><span>סעיף</span><select id="r-line">${(S.budget || []).map(l => `<option value="${l.id}">${esc((l.oneTime ? 'ציוד: ' : '') + short(l.title))}</option>`).join('')}</select></label>
+    <button class="btn small" data-act="addReceipt">הוסף קבלה</button></div></div>`;
+  return html;
+}
+
 function viewCosts() {
   // סעיפים רגילים של הארוחה, וסעיפי "ציוד חד-פעמי" (oneTime) שנשארים לארוחות הבאות – לא נכנסים לעלות לסועד
   const dinner = S.budget.filter(l => !l.oneTime), equip = S.budget.filter(l => l.oneTime);
   const sumOf = (list, f) => list.reduce((s, l) => s + (Number(l[f]) || 0), 0);
-  const actualOf = list => list.reduce((s, l) => s + (l.actual === null || l.actual === '' ? 0 : Number(l.actual)), 0);
+  const actualOf = list => list.reduce((s, l) => s + (lineActual(l) === null ? 0 : lineActual(l)), 0);
   const low = sumOf(dinner, 'low'), high = sumOf(dinner, 'high');
   const actual = actualOf(dinner);
-  const filled = dinner.filter(l => l.actual !== null && l.actual !== '').length;
+  const filled = dinner.filter(l => lineActual(l) !== null).length;
   const going = S.guests.filter(g => g.status === 'yes');
   const payers = Number(S.event.payers) || 0;
   const expectedIncome = payers * (Number(S.event.price) || 0);
@@ -679,9 +717,11 @@ function viewCosts() {
     <div class="muted">הכנסה צפויה: <b class="money">${f(expectedIncome)} ₪</b> · התקבל בפועל: <b class="money">${f(received)} ₪</b><br>
     עלות לסועד משלם (= המחיר המינימלי בלי הפסד): <b class="money">${payers ? f(costNow / payers) : '—'} ₪</b></div>
   </div>
+  ${viewReceipts(expectedIncome, f)}
   <h3>סעיפים</h3><div class="card"><table class="table-simple"><tr><th>סעיף</th><th>הערכה</th><th>בפועל</th></tr>`;
-  const rowOf = l => `<tr><td>${esc(l.title)}</td><td class="money">${l.low === l.high ? f(l.low) : f(l.low) + '–' + f(l.high)}</td>
-      <td><input type="number" data-field="actual" data-id="${l.id}" value="${l.actual === null ? '' : esc(l.actual)}" placeholder="—"></td></tr>`;
+  const rowOf = l => { const n = receiptsOf(l.id).length; return `<tr><td>${esc(l.title)}</td><td class="money">${l.low === l.high ? f(l.low) : f(l.low) + '–' + f(l.high)}</td>
+      <td>${n ? `<b class="money">${f(lineActual(l))}</b><div class="muted">${n === 1 ? 'מקבלה אחת' : 'מ-' + n + ' קבלות'}</div>`
+        : `<input type="number" data-field="actual" data-id="${l.id}" value="${l.actual === null ? '' : esc(l.actual)}" placeholder="—">`}</td></tr>`; };
   const range = (a, b) => (a === b ? f(a) : f(a) + '–' + f(b));
   const totalRow = (a, b, act) => `<tr class="total"><td><b>סה"כ</b></td><td class="money"><b>${range(a, b)}</b></td><td class="money"><b>${f(act)}</b></td></tr>`;
   dinner.forEach(l => { html += rowOf(l); });
@@ -1408,6 +1448,12 @@ const actions = {
   doc: el => { sub.sheet = { type: 'doc', id: el.dataset.id }; renderSheet(); },
   copyMsg: el => copy(fillTemplate(S.messages.find(m => m.id === el.dataset.id).text)),
   addEquip: () => { const t = val('new-equip').trim(); if (!t) return; change(s => s.budget.push({ id: uid('e'), title: t, low: 0, high: 0, actual: null, oneTime: true }), 'ציוד: ' + t); },
+  addReceipt: () => {
+    const amount = Number(val('r-amount')); if (!amount) return toast('צריך סכום');
+    const r = { id: uid('r'), date: val('r-date') || new Date().toISOString().slice(0, 10), what: (val('r-what') || '').trim(), store: (val('r-store') || '').trim(), line: val('r-line'), amount };
+    change(s => { if (!Array.isArray(s.receipts)) s.receipts = []; s.receipts.push(r); }, 'קבלה: ' + (r.what || r.amount));
+  },
+  delReceipt: el => { if (!confirm('למחוק את הקבלה?')) return; const id = el.dataset.id; change(s => { s.receipts = (s.receipts || []).filter(x => x.id !== id); }, 'מחיקת קבלה'); },
   addBudget: () => { const t = val('new-budget').trim(); if (!t) return; change(s => s.budget.push({ id: uid('b'), title: t, low: 0, high: 0, actual: null }), 'סעיף: ' + t); },
   theme: el => { lsSet(KEYS.theme, el.dataset.v); applyTheme(); render(); },
   connect: async () => {
@@ -1539,8 +1585,12 @@ function upgrade(s) {
     });
     if (!Array.isArray(s.tableware)) s.tableware = [];
   }
-  s.rev = Math.max(from, 3);
-  return from < 3;
+  if (from < 4) {
+    // קבלות: רשימת הוצאות מקבלות
+    if (!Array.isArray(s.receipts)) s.receipts = [];
+  }
+  s.rev = Math.max(from, 4);
+  return from < 4;
 }
 
 
