@@ -665,7 +665,7 @@ function viewReceipts(income, f) {
   const all = (S.budget || []).reduce((s, l) => s + (lineActual(l) || 0), 0);
   const list = [...(S.receipts || [])].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const rTotal = list.reduce((s, r) => s + (Number(r.amount) || 0), 0);
-  const lineName = id => { const l = S.budget.find(x => x.id === id); return l ? l.title.split(/[:(–]/)[0].trim() : '—'; };
+  const lineName = id => { const l = S.budget.find(x => x.id === id); return l ? l.title.split(/[:(–,]/)[0].trim() : '—'; };
   const day = d => d ? d.split('-').reverse().slice(0, 2).map(Number).join('.') : '';
   const short = t => t.length > 34 ? t.slice(0, 33) + '…' : t;
   let html = `<h3>🧾 קבלות</h3>
